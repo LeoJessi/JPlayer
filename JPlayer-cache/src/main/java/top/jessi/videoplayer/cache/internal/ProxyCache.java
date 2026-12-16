@@ -132,7 +132,7 @@ class ProxyCache {
             try {
                 stopped = true;
                 // Interrupting the reader thread alone does not reliably abort an active
-                // HttpURLConnection/OkHttp call. Source.cancel() is the cross-thread-safe
+                // upstream request. Source.cancel() is the cross-thread-safe
                 // cancellation hook; the reader still owns close() in finally.
                 source.cancel();
                 if (sourceReaderThread != null) {

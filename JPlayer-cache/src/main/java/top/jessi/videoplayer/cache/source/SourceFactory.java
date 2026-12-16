@@ -8,12 +8,8 @@ import top.jessi.videoplayer.cache.HttpProxyCacheServer;
 /**
  * Creates {@link Source} instances used by {@link HttpProxyCacheServer} to read remote content.
  * <p>
- * Two implementations are shipped:
- * <ul>
- * <li>{@link HttpUrlSourceFactory} (default) &mdash; backed by {@link java.net.HttpURLConnection}.</li>
- * <li>{@link OkHttpSourceFactory} &mdash; backed by OkHttp.</li>
- * </ul>
- * Select one with {@link HttpProxyCacheServer.Builder#sourceFactory(SourceFactory)}.
+ * The default {@link HttpUrlSourceFactory} uses {@link java.net.HttpURLConnection}.
+ * A custom factory can be supplied via {@link HttpProxyCacheServer.Builder#sourceFactory(SourceFactory)}.
  */
 public interface SourceFactory {
 

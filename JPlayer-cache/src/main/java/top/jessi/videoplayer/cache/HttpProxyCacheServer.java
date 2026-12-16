@@ -39,7 +39,6 @@ import static top.jessi.videoplayer.cache.internal.Preconditions.checkAllNotNull
 import static top.jessi.videoplayer.cache.internal.Preconditions.checkNotNull;
 import top.jessi.videoplayer.cache.source.SourceFactory;
 import top.jessi.videoplayer.cache.source.HttpUrlSourceFactory;
-import top.jessi.videoplayer.cache.source.OkHttpSourceFactory;
 import top.jessi.videoplayer.cache.internal.Config;
 import top.jessi.videoplayer.cache.internal.GetRequest;
 import top.jessi.videoplayer.cache.internal.Pinger;
@@ -752,8 +751,8 @@ public class HttpProxyCacheServer {
         /**
          * Sets the {@link SourceFactory} used to read remote content.
          * <p>
-         * By default {@link HttpUrlSourceFactory} is used. Pass {@link OkHttpSourceFactory} to read
-         * content with OkHttp instead (requires the {@code com.squareup.okhttp3:okhttp} dependency).
+         * By default {@link HttpUrlSourceFactory} is used. A custom factory can be supplied
+         * to read content from another source.
          * <p>
          * Note: if this method is not called, the {@link #hostnameVerifier} and {@link #trustAllCerts}
          * settings are applied to the default {@link HttpUrlSourceFactory}.
