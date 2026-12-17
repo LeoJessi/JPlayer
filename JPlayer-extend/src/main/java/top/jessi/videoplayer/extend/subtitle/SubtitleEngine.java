@@ -47,9 +47,9 @@ public interface SubtitleEngine {
     void setSubtitlePath(String path);
 
     /**
-     * 字幕延时
+     * 设置相对于原始字幕时间的绝对延时。加载前及播放中均可设置。
      *
-     * @param milliseconds
+     * @param milliseconds 延时毫秒数，正数推迟，负数提前，0 恢复原始时间
      */
     void setSubtitleDelay(Integer milliseconds);
 

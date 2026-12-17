@@ -34,7 +34,6 @@ import android.util.Log;
 import androidx.annotation.Nullable;
 
 import top.jessi.videoplayer.extend.subtitle.model.Subtitle;
-import top.jessi.videoplayer.extend.subtitle.model.Time;
 import top.jessi.videoplayer.extend.subtitle.runtime.AppTaskExecutor;
 
 import java.io.File;
@@ -61,16 +60,16 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
     private AbstractPlayer mMediaPlayer;
     private OnSubtitlePreparedListener mOnSubtitlePreparedListener;
     private OnSubtitleChangeListener mOnSubtitleChangeListener;
-    private int mInitialSubtitleDelay;
+    private volatile int mSubtitleDelay;
     @Nullable
     private File mSubtitleCacheDirectory;
     private final AtomicInteger mLoadGeneration = new AtomicInteger();
 
     /**
-     * 设置字幕加载完成后使用的初始延时，单位为毫秒。
+     * 设置相对于原始字幕时间的延时，单位为毫秒。
      */
     public void setInitialSubtitleDelay(int milliseconds) {
-        mInitialSubtitleDelay = milliseconds;
+        setSubtitleDelay(milliseconds);
     }
 
     /**
@@ -117,7 +116,6 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
                     return;
                 }
                 mSubtitles = new ArrayList<>(captions.values());
-                setSubtitleDelay(mInitialSubtitleDelay);
                 notifyPrepared();
 
                 String subtitlePath = subtitleLoadSuccessResult.subtitlePath;
@@ -141,30 +139,7 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
 
     @Override
     public void setSubtitleDelay(Integer milliseconds) {
-        if (milliseconds == 0) {
-            return;
-        }
-        if (mSubtitles == null || mSubtitles.size() == 0) {
-            return;
-        }
-        List<Subtitle> thisSubtitles = mSubtitles;
-        mSubtitles = null;
-        for (int i = 0; i < thisSubtitles.size(); i++) {
-            Subtitle subtitle = thisSubtitles.get(i);
-            Time start = subtitle.start;
-            Time end = subtitle.end;
-            start.mseconds += milliseconds;
-            end.mseconds += milliseconds;
-            if (start.mseconds <= 0) {
-                start.mseconds = 0;
-            }
-            if (end.mseconds <= 0) {
-                end.mseconds = 0;
-            }
-            subtitle.start = start;
-            subtitle.end = end;
-        }
-        mSubtitles = thisSubtitles;
+        mSubtitleDelay = milliseconds;
     }
 
     private static String playSubtitleCacheKey;
@@ -238,7 +213,7 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
                     long delay = REFRESH_INTERVAL;
                     if (mMediaPlayer != null && mMediaPlayer.isPlaying()) {
                         long position = mMediaPlayer.getCurrentPosition();
-                        Subtitle subtitle = SubtitleFinder.find(position, mSubtitles);
+                        Subtitle subtitle = SubtitleFinder.find(position - (long) mSubtitleDelay, mSubtitles);
                         notifyRefreshUI(subtitle);
 
                     }
