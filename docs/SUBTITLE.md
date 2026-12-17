@@ -1,5 +1,26 @@
 # 字幕扩展
 
+IJK 和 Exo 播放器会自动在视频容器中创建字幕层，无需在应用布局中添加 `SubtitleView`。VLC 继续由其内核渲染字幕。可在播放器启动前或播放时设置：
+
+```java
+videoView.setSubtitleEnabled(true);
+videoView.setSubtitleTextSize(textSizePx); // 字号，单位 px
+videoView.setSubtitleOutline(6f, Color.BLACK); // 描边宽度 px，0 表示关闭
+videoView.setSubtitleBackgroundColor(0x99000000); // 半透明黑色，Color.TRANSPARENT 恢复透明
+videoView.setSubtitleBackgroundResource(R.drawable.subtitle_gradient); // 渐变等 Drawable 资源
+videoView.setSubtitleMargins(leftPx, topPx, rightPx, bottomPx); // 单位 px
+videoView.setSubtitleDelay(500);        // 外挂字幕绝对延时，毫秒
+videoView.setSubtitlePath(path);        // 外挂字幕；null 切回内嵌字幕
+```
+
+字幕描边默认关闭。宽度以 px 为单位，设置为 0 可关闭描边；该配置用于 IJK / Exo，不影响 VLC 内核字幕。
+
+背景默认透明，覆盖字幕控件的整个区域。颜色和资源背景以后一次设置为准，资源设置为 0 可清除背景；配置会在播放器重建字幕层后保留。设置背景后，即使当前没有文字，控件可见时仍可能显示背景。直接使用 `SubtitleView` 时可调用继承的 `setBackgroundColor()` 或 `setBackgroundResource()`。
+
+字号和边距接口均接收 px，调用方使用其他单位时需自行换算。默认字号按 18 sp 换算、默认底边距按 32 dp 换算，其他边距为 0；边距相对于播放器容器。`setSubtitleMargins` 同时更新全部四边。外挂字幕显示期间忽略内嵌字幕显示，原有 `TimedTextListener` 仍会收到内嵌字幕事件。字幕层与播放器容器一起切换全屏和小窗，在播放器 `release()` 时释放；字幕配置保留至下次播放。位置和字号设置目前仅作用于 IJK / Exo 的字幕层，VLC 的字幕样式仍由其内核管理。暂停时调整延时将在恢复字幕刷新后显示。视频截图是否包含字幕取决于截图实现，当前渲染层截图不合成该字幕层。
+
+播放器模块发布前，Rio 使用 Gradle composite build 指向本地 JPlayer 源码；发布后应同步切换所有 JPlayer 依赖到包含字幕层的版本。
+
 字幕功能位于 `top.jessi.videoplayer.extend.subtitle`。使用源码工程时，应用显式依赖 `JPlayer-extend`；发布后使用对应版本的 `JPlayer-extend` 依赖。该模块会引入 `JPlayer-java` 及字幕加载所需依赖。
 
 在布局中使用 `top.jessi.videoplayer.extend.subtitle.widget.SubtitleView`，取得控件后配置：

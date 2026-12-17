@@ -40,6 +40,8 @@ import java.util.Map;
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory;
 import io.github.anilbeesetti.nextlib.mediainfo.MediaInfo;
 import top.jessi.videoplayer.extend.MediaInfoHelper;
+import top.jessi.videoplayer.extend.subtitle.PlayerSubtitleLayer;
+import top.jessi.videoplayer.player.SubtitleLayer;
 import top.jessi.videoplayer.player.AbstractPlayer;
 import top.jessi.videoplayer.player.TimedText;
 import top.jessi.videoplayer.player.TrackInfo;
@@ -47,6 +49,10 @@ import top.jessi.videoplayer.player.TrackInfoBean;
 
 @OptIn(markerClass = UnstableApi.class)
 public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
+
+    @Override public SubtitleLayer createSubtitleLayer(Context context) {
+        return new PlayerSubtitleLayer(context);
+    }
 
     private static final String TAG = "ExoMediaPlayer";
     protected Context mAppContext;
@@ -495,7 +501,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     @Override
     public void onCues(@NonNull CueGroup cueGroup) {
         Player.Listener.super.onCues(cueGroup);
-        if (mTimedTextListener == null) return;
+        if (!hasTimedTextListeners()) return;
         List<Cue> cues = cueGroup.cues;
         String subtitle = "";
         if (!cues.isEmpty()) {
@@ -506,7 +512,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             subtitle = sb.toString().trim();
         }
         TimedText timedText = new TimedText(subtitle);
-        mTimedTextListener.onTimedText(timedText);
+        dispatchTimedText(timedText);
     }
 
     // ==================== Track Info ====================
@@ -636,7 +642,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                         parametersBuilder.setRendererDisabled(renderIndex, true);
                         mTrackSelector.setParameters(parametersBuilder);
                         TimedText timedText = new TimedText("");
-                        mTimedTextListener.onTimedText(timedText);
+                        dispatchTimedText(timedText);
                         return true;
                     }
                 }

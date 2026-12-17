@@ -13,6 +13,7 @@ import android.os.Parcelable;
 import android.text.TextUtils;
 import android.util.AttributeSet;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -23,6 +24,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import java.io.IOException;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -54,6 +56,20 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      * 真正承载播放器视图的容器
      */
     protected FrameLayout mPlayerContainer;
+    @Nullable private SubtitleLayer mSubtitleLayer;
+    @Nullable private String mSubtitlePath;
+    @Nullable private File mSubtitleCacheDirectory;
+    private boolean mSubtitleEnabled = true;
+    private int mSubtitleDelay;
+    private float mSubtitleTextSizePx;
+    private float mSubtitleOutlineWidthPx;
+    private int mSubtitleOutlineColor = Color.BLACK;
+    private int mSubtitleBackgroundColor = Color.TRANSPARENT;
+    private int mSubtitleBackgroundResource;
+    private int mSubtitleLeftMarginPx;
+    private int mSubtitleTopMarginPx;
+    private int mSubtitleRightMarginPx;
+    private int mSubtitleBottomMarginPx;
 
     protected IRenderView mRenderView;
     protected RenderViewFactory mRenderViewFactory;
@@ -149,6 +165,11 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
 
     public BaseVideoView(@NonNull Context context, @Nullable AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
+
+        mSubtitleTextSizePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 18,
+                getResources().getDisplayMetrics());
+        mSubtitleBottomMarginPx = Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 32,
+                getResources().getDisplayMetrics()));
 
         //读取全局配置
         VideoViewConfig config = VideoViewManager.getConfig();
@@ -264,6 +285,109 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
         setInitOptions();
         mMediaPlayer.initPlayer();
         setOptions();
+        initSubtitleLayer();
+    }
+
+    private void initSubtitleLayer() {
+        mSubtitleLayer = mMediaPlayer.createSubtitleLayer(getContext());
+        if (mSubtitleLayer == null) return;
+        mSubtitleLayer.setPlayer(mMediaPlayer);
+        mSubtitleLayer.setEnabled(mSubtitleEnabled);
+        mSubtitleLayer.setSubtitleDelay(mSubtitleDelay);
+        mSubtitleLayer.setTextSize(mSubtitleTextSizePx);
+        mSubtitleLayer.setOutline(mSubtitleOutlineWidthPx, mSubtitleOutlineColor);
+        if (mSubtitleBackgroundResource != 0) {
+            mSubtitleLayer.setBackgroundResource(mSubtitleBackgroundResource);
+        } else {
+            mSubtitleLayer.setBackgroundColor(mSubtitleBackgroundColor);
+        }
+        mSubtitleLayer.setCacheDirectory(mSubtitleCacheDirectory);
+        View view = mSubtitleLayer.getView();
+        LayoutParams params = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        applySubtitleMargins(params);
+        int index = mVideoController == null ? mPlayerContainer.getChildCount()
+                : mPlayerContainer.indexOfChild(mVideoController);
+        mPlayerContainer.addView(view, index < 0 ? mPlayerContainer.getChildCount() : index, params);
+        mMediaPlayer.setInternalTimedTextListener(mSubtitleLayer::onTimedText);
+        if (!TextUtils.isEmpty(mSubtitlePath)) mSubtitleLayer.setSubtitlePath(mSubtitlePath);
+    }
+
+    /** 启用或隐藏 IJK / Exo 的字幕显示层。 */
+    public void setSubtitleEnabled(boolean enabled) {
+        mSubtitleEnabled = enabled;
+        if (mSubtitleLayer != null) mSubtitleLayer.setEnabled(enabled);
+    }
+
+    /** 设置外挂字幕路径；传 null 或空字符串切换回内嵌字幕。 */
+    public void setSubtitlePath(@Nullable String path) {
+        mSubtitlePath = path;
+        if (mSubtitleLayer != null) mSubtitleLayer.setSubtitlePath(path);
+    }
+
+    /** 设置外挂字幕相对原始时间的绝对延时（毫秒）。 */
+    public void setSubtitleDelay(int milliseconds) {
+        mSubtitleDelay = milliseconds;
+        if (mSubtitleLayer != null) mSubtitleLayer.setSubtitleDelay(milliseconds);
+    }
+
+    /** 设置字幕文字大小，单位 px。 */
+    public void setSubtitleTextSize(float px) {
+        mSubtitleTextSizePx = px;
+        if (mSubtitleLayer != null) mSubtitleLayer.setTextSize(px);
+    }
+
+    /** 设置字幕描边；宽度单位为 px，0 表示关闭。 */
+    public void setSubtitleOutline(float widthPx, int color) {
+        if (Float.isNaN(widthPx) || Float.isInfinite(widthPx) || widthPx < 0) {
+            throw new IllegalArgumentException("Subtitle outline width must be finite and non-negative");
+        }
+        mSubtitleOutlineWidthPx = widthPx;
+        mSubtitleOutlineColor = color;
+        if (mSubtitleLayer != null) mSubtitleLayer.setOutline(widthPx, color);
+    }
+
+    /** 设置字幕区域背景颜色，支持透明度；默认透明。 */
+    public void setSubtitleBackgroundColor(int color) {
+        mSubtitleBackgroundResource = 0;
+        mSubtitleBackgroundColor = color;
+        if (mSubtitleLayer != null) mSubtitleLayer.setBackgroundColor(color);
+    }
+
+    /** 设置字幕区域背景资源；传入 0 清除背景。 */
+    public void setSubtitleBackgroundResource(int resourceId) {
+        mSubtitleBackgroundResource = resourceId;
+        if (resourceId == 0) mSubtitleBackgroundColor = Color.TRANSPARENT;
+        if (mSubtitleLayer != null) mSubtitleLayer.setBackgroundResource(resourceId);
+    }
+
+    /** 设置字幕层相对播放器容器的四边边距，单位 px。 */
+    public void setSubtitleMargins(int leftPx, int topPx, int rightPx, int bottomPx) {
+        mSubtitleLeftMarginPx = Math.max(0, leftPx);
+        mSubtitleTopMarginPx = Math.max(0, topPx);
+        mSubtitleRightMarginPx = Math.max(0, rightPx);
+        mSubtitleBottomMarginPx = Math.max(0, bottomPx);
+        updateSubtitleMargins();
+    }
+
+    private void updateSubtitleMargins() {
+        if (mSubtitleLayer != null) {
+            View view = mSubtitleLayer.getView();
+            LayoutParams params = (LayoutParams) view.getLayoutParams();
+            applySubtitleMargins(params);
+            view.setLayoutParams(params);
+        }
+    }
+
+    private void applySubtitleMargins(LayoutParams params) {
+        params.setMargins(mSubtitleLeftMarginPx, mSubtitleTopMarginPx,
+                mSubtitleRightMarginPx, mSubtitleBottomMarginPx);
+    }
+
+    /** 设置远程外挂字幕缓存目录；null 表示不缓存。 */
+    public void setSubtitleCacheDirectory(@Nullable File directory) {
+        mSubtitleCacheDirectory = directory;
+        if (mSubtitleLayer != null) mSubtitleLayer.setCacheDirectory(directory);
     }
 
     /**
@@ -352,6 +476,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     protected void startInPlaybackState() {
         saveProgress();
+        if (mSubtitleLayer != null) mSubtitleLayer.clear();
         mMediaPlayer.reset();
         //重新设置option，media player reset之后，option会失效
         setOptions();
@@ -422,6 +547,12 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     public void release() {
         // 无条件释放，避免状态判断导致泄漏或退出后音频继续
+        if (mSubtitleLayer != null) {
+            if (mMediaPlayer != null) mMediaPlayer.setInternalTimedTextListener(null);
+            mSubtitleLayer.release();
+            mPlayerContainer.removeView(mSubtitleLayer.getView());
+            mSubtitleLayer = null;
+        }
         //释放播放器
         if (mMediaPlayer != null) {
             mMediaPlayer.release();
@@ -1078,6 +1209,8 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     protected void setPlayState(PlayState playState) {
         mCurrentPlayState = playState.getState();
+        if (mSubtitleLayer != null && (mCurrentPlayState == STATE_ERROR
+                || mCurrentPlayState == STATE_PLAYBACK_COMPLETED)) mSubtitleLayer.clear();
         if (mVideoController != null) {
             mVideoController.setPlayState(playState);
         }

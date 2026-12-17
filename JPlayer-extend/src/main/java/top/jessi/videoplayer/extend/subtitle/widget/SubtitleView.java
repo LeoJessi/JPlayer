@@ -60,13 +60,31 @@ public class SubtitleView extends TextView
     private static final String EMPTY_TEXT = "";
 
     private DefaultSubtitleEngine mSubtitleEngine;
+    private boolean mDestroyOnDetach = true;
+
+    /** 播放器容器切换全屏时会临时脱离窗口，可由容器负责释放。 */
+    public void setDestroyOnDetach(boolean destroyOnDetach) {
+        mDestroyOnDetach = destroyOnDetach;
+    }
 
     public boolean isInternal = false;
 
     public boolean hasInternal = false;
 
     private TextView backGroundText = null;//用于描边的TextView
-    private int backGroundTextColor = Color.BLACK;//用于描边的TextView
+    private float outlineWidthPx;
+    private int outlineColor = Color.BLACK;
+
+    /** 设置文字描边，宽度单位为 px；宽度为 0 时关闭描边。 */
+    public void setSubtitleOutline(float widthPx, int color) {
+        if (Float.isNaN(widthPx) || Float.isInfinite(widthPx) || widthPx < 0) {
+            throw new IllegalArgumentException("Subtitle outline width must be finite and non-negative");
+        }
+        outlineWidthPx = widthPx;
+        outlineColor = color;
+        requestLayout();
+        invalidate();
+    }
 
     public SubtitleView(final Context context) {
         super(context);
@@ -87,6 +105,8 @@ public class SubtitleView extends TextView
     }
 
     private void init() {
+        // 描边文字只绘制轮廓，字幕区域背景由本控件负责绘制。
+        backGroundText.setBackgroundColor(Color.TRANSPARENT);
         mSubtitleEngine = new DefaultSubtitleEngine();
         mSubtitleEngine.setOnSubtitlePreparedListener(this);
         mSubtitleEngine.setOnSubtitleChangeListener(this);
@@ -143,6 +163,7 @@ public class SubtitleView extends TextView
     @Override
     public void reset() {
         mSubtitleEngine.reset();
+        setText(EMPTY_TEXT);
     }
 
     @Override
@@ -187,39 +208,33 @@ public class SubtitleView extends TextView
 
     @Override
     protected void onDetachedFromWindow() {
-        destroy();
+        if (mDestroyOnDetach) destroy();
         super.onDetachedFromWindow();
-    }
-
-    @Override
-    public void setShadowLayer(float radius, float dx, float dy, int color) {
-        this.backGroundTextColor = color;
-        super.setShadowLayer(radius, dx, dy, color);
     }
 
     @Override
     public void setLayoutParams(ViewGroup.LayoutParams params) {
         //同步布局参数
-        backGroundText.setLayoutParams(params);
+        if (backGroundText != null) backGroundText.setLayoutParams(params);
         super.setLayoutParams(params);
     }
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        CharSequence tt = backGroundText.getText();
-        //两个TextView上的文字必须一致
-        if (TextUtils.isEmpty(tt) || !tt.equals(this.getText())) {
-            backGroundText.setText(getText());
-            this.postInvalidate();
+        if (outlineWidthPx > 0) {
+            CharSequence tt = backGroundText.getText();
+            if (!TextUtils.equals(tt, this.getText())) {
+                backGroundText.setText(getText());
+            }
+            backGroundText.measure(widthMeasureSpec, heightMeasureSpec);
         }
-        backGroundText.measure(widthMeasureSpec, heightMeasureSpec);
         super.onMeasure(widthMeasureSpec, heightMeasureSpec);
     }
 
     @Override
-    public void setTextSize(float size) {
-        super.setTextSize(size);
-        backGroundText.setTextSize(size);
+    public void setTextSize(int unit, float size) {
+        super.setTextSize(unit, size);
+        if (backGroundText != null) backGroundText.setTextSize(unit, size);
     }
 
     @Override
@@ -232,26 +247,28 @@ public class SubtitleView extends TextView
 
     @Override
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
-        backGroundText.layout(left, top, right, bottom);
+        if (outlineWidthPx > 0) backGroundText.layout(0, 0, right - left, bottom - top);
         super.onLayout(changed, left, top, right, bottom);
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
         //其他地方，backGroundText和super的先后顺序影响不会很大，但是此处必须要先绘制backGroundText，
-        drawBackGroundText();
-        backGroundText.draw(canvas);
+        if (outlineWidthPx > 0) {
+            drawBackGroundText();
+            backGroundText.draw(canvas);
+        }
         super.onDraw(canvas);
     }
 
     private void drawBackGroundText() {
         TextPaint tp = backGroundText.getPaint();
         //设置描边宽度
-        tp.setStrokeWidth(6);
+        tp.setStrokeWidth(outlineWidthPx);
         //背景描边并填充全部
         tp.setStyle(Paint.Style.STROKE);
         //设置描边颜色
-        backGroundText.setTextColor(backGroundTextColor);
+        if (backGroundText.getCurrentTextColor() != outlineColor) backGroundText.setTextColor(outlineColor);
         //将背景的文字对齐方式做同步
         backGroundText.setGravity(getGravity());
     }

@@ -1,5 +1,6 @@
 package top.jessi.videoplayer.player;
 
+import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.net.Uri;
 import android.os.Handler;
@@ -381,6 +382,25 @@ public abstract class AbstractPlayer {
      * 字幕回调监听 -- 只回调字幕的文本数据 方便字幕的使用与显示
      */
     protected TimedTextListener mTimedTextListener;
+    private TimedTextListener mInternalTimedTextListener;
+
+    /** 创建播放器容器使用的字幕层；不支持时返回 null。 */
+    public SubtitleLayer createSubtitleLayer(Context context) {
+        return null;
+    }
+
+    void setInternalTimedTextListener(TimedTextListener listener) {
+        mInternalTimedTextListener = listener;
+    }
+
+    protected boolean hasTimedTextListeners() {
+        return mTimedTextListener != null || mInternalTimedTextListener != null;
+    }
+
+    protected void dispatchTimedText(TimedText text) {
+        if (mInternalTimedTextListener != null) mInternalTimedTextListener.onTimedText(text);
+        if (mTimedTextListener != null) mTimedTextListener.onTimedText(text);
+    }
 
     /**
      * 添加字幕变化监听

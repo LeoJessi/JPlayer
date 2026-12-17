@@ -14,6 +14,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 import top.jessi.videoplayer.extend.MediaInfoHelper;
+import top.jessi.videoplayer.extend.subtitle.PlayerSubtitleLayer;
+import top.jessi.videoplayer.player.SubtitleLayer;
 import top.jessi.videoplayer.player.TimedText;
 import top.jessi.videoplayer.player.TrackInfo;
 import top.jessi.videoplayer.player.TrackInfoBean;
@@ -31,6 +33,10 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         IMediaPlayer.OnBufferingUpdateListener, IMediaPlayer.OnPreparedListener,
         IMediaPlayer.OnVideoSizeChangedListener, IjkMediaPlayer.OnNativeInvokeListener,
         IMediaPlayer.OnTimedTextListener {
+
+    @Override public SubtitleLayer createSubtitleLayer(Context context) {
+        return new PlayerSubtitleLayer(context);
+    }
 
     /**
      * IJK 解码模式
@@ -468,12 +474,8 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void onTimedText(IMediaPlayer iMediaPlayer, IjkTimedText ijkTimedText) {
-        if (mTimedTextListener == null) return;
-        String subtitle = ijkTimedText.getText();
-        if (subtitle != null) {
-            TimedText timedText = new TimedText(subtitle);
-            mTimedTextListener.onTimedText(timedText);
-        }
+        if (!hasTimedTextListeners()) return;
+        dispatchTimedText(new TimedText(ijkTimedText == null ? "" : ijkTimedText.getText()));
     }
 
     @Override
@@ -573,7 +575,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
                 if (subtitleSelected >= 0) {
                     mMediaPlayer.deselectTrack(subtitleSelected);
                     TimedText timedText = new TimedText("");
-                    mTimedTextListener.onTimedText(timedText);
+                    dispatchTimedText(timedText);
                 }
             } else {
                 mMediaPlayer.selectTrack(trackBean.trackId);
