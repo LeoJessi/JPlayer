@@ -64,12 +64,13 @@ public class FileCache implements Cache {
             this.diskUsage = diskUsage;
             File directory = file.getParentFile();
             Files.makeDir(directory);
-            boolean completed = file.exists();
-            this.file = completed ? file : new File(file.getParentFile(), file.getName() + TEMP_POSTFIX);
-            this.dataFile = new RandomAccessFile(this.file, completed ? "r" : "rw");
-            loadMeta();
-            // 打开期间标记为活跃，LRU 清理会跳过，避免文件被删后写入落到已 unlink 的 inode 上。
-            diskUsage.markActive(this.file);
+            synchronized (diskUsage) {
+                boolean completed = file.exists();
+                this.file = completed ? file : new File(file.getParentFile(), file.getName() + TEMP_POSTFIX);
+                this.dataFile = new RandomAccessFile(this.file, completed ? "r" : "rw");
+                loadMeta();
+                diskUsage.markActive(this.file);
+            }
         } catch (IOException e) {
             throw new ProxyCacheException("Error using file " + file + " as disc cache", e);
         }
@@ -259,6 +260,12 @@ public class FileCache implements Cache {
 
     @Override
     public synchronized void complete() throws ProxyCacheException {
+        synchronized (diskUsage) {
+            completeLocked();
+        }
+    }
+
+    private void completeLocked() throws ProxyCacheException {
         if (isCompleted()) {
             return;
         }

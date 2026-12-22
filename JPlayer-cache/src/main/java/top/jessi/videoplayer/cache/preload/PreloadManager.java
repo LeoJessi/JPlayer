@@ -771,16 +771,15 @@ public class PreloadManager {
 
     /**
      * 清空所有缓存文件，并取消所有在飞的预加载任务。
-     * <p>文件删除由 {@link HttpProxyCacheServer#clearAllCache()} 负责；这里额外调用
-     * {@link #cancelAllTasks()} 与 {@link #clearPreloadState()}，否则仍在执行的任务会继续
-     * 把数据写进刚被删掉的 {@code .download} 文件，缓存清完立刻又被填回来，"清除缓存"等于没做。
+     * <p>先取消预加载，再由 {@link HttpProxyCacheServer#clearAllCache()} 关闭代理请求并删除文件，
+     * 最后清理预加载状态。使用已返回的文件 URI 播放时，调用方需要先停止播放器。
      * <p>不主动触发窗口重算，等下次窗口变化（滑动、前后台切换）时才会按需重新预加载。
      *
      * @return 是否全部删除成功
      */
     public boolean clearAllCache() {
-        boolean deleted = mHttpProxyCacheServer.clearAllCache();
         cancelAllTasks();
+        boolean deleted = mHttpProxyCacheServer.clearAllCache();
         clearPreloadState();
         return deleted;
     }

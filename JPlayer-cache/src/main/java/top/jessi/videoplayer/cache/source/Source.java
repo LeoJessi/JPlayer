@@ -29,6 +29,11 @@ public interface Source {
         return -1;
     }
 
+    /** Whether EOF of the currently opened response proves the end of the resource. */
+    default boolean isEofAtResourceEnd() {
+        return false;
+    }
+
     /**
      * Read data to byte buffer from source with current offset.
      *

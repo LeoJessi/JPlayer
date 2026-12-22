@@ -51,6 +51,7 @@ class ProxyCache {
     private final AtomicInteger readSourceErrorsCount;
     private volatile Thread sourceReaderThread;
     private volatile boolean stopped;
+    private volatile long confirmedEof = -1;
     /** 最近一次回源读取是否已结束（用于在读满预读量后立刻续传，不必等线程终止）。 */
     private volatile boolean sourceReadDone = true;
     private volatile int percentsAvailable = -1;
@@ -100,6 +101,12 @@ class ProxyCache {
             // 缓存不够，启动后台线程从源读取
             long waitStartedAt = SystemClock.elapsedRealtime();
             while (!cache.isCached(offset, requiredLength) && !cache.isCompleted() && !stopped) {
+                long eof = confirmedEof;
+                if (eof >= 0) {
+                    if (offset >= eof) return -1;
+                    requiredLength = (int) Math.min((long) requiredLength, eof - offset);
+                    if (cache.isCached(offset, requiredLength)) break;
+                }
                 readSourceAsync();
                 waitForSourceData();
                 checkReadSourceErrorsCount();
@@ -238,6 +245,9 @@ class ProxyCache {
                         throw new ProxyCacheException("Unexpected end of source at " + offset
                                 + " of " + sourceAvailable);
                     }
+                    if (sourceAvailable < 0 && source.isEofAtResourceEnd()) {
+                        confirmedEof = offset;
+                    }
                     reachedEof = true;
                 } catch (Throwable e) {
                     if (stopped || Thread.currentThread().isInterrupted() || cache.isCompleted()) {
@@ -294,7 +304,8 @@ class ProxyCache {
 
     private void tryComplete() throws ProxyCacheException {
         synchronized (stopLock) {
-            if (!isStopped() && cache.available() == source.length()) {
+            long length = source.length();
+            if (!isStopped() && length >= 0 && cache.available() == length) {
                 cache.complete();
             }
         }

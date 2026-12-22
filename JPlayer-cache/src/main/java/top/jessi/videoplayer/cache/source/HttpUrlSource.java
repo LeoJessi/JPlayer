@@ -64,6 +64,7 @@ public class HttpUrlSource implements Source {
     private volatile boolean canceled;
     private volatile HttpURLConnection connection;
     private InputStream inputStream;
+    private boolean fullResponse;
 
     public HttpUrlSource(String url) {
         this(url, SourceInfoStorageFactory.newEmptySourceInfoStorage());
@@ -143,6 +144,7 @@ public class HttpUrlSource implements Source {
         try {
             connection = openConnection(offset, timeoutMs, readTimeoutMs);
             int responseCode = getResponseCode(offset);
+            fullResponse = responseCode == HTTP_OK && offset == 0;
             String mime = connection.getContentType();
             inputStream = new BufferedInputStream(connection.getInputStream(), DEFAULT_BUFFER_SIZE);
             long length = readSourceAvailableBytes(connection, offset, responseCode);
@@ -159,6 +161,11 @@ public class HttpUrlSource implements Source {
         } catch (IOException e) {
             throw new ProxyCacheException("Error opening connection for " + sourceInfo.url + " with offset " + offset, e);
         }
+    }
+
+    @Override
+    public boolean isEofAtResourceEnd() {
+        return fullResponse;
     }
 
     private int getResponseCode(long offset) throws IOException, ProxyCacheException {
@@ -305,7 +312,8 @@ public class HttpUrlSource implements Source {
         InputStream inputStream = null;
         try {
             urlConnection = openConnection(0, timeoutMs, readTimeoutMs);
-            long length = getContentLength(urlConnection);
+            int responseCode = getResponseCode(0);
+            long length = readSourceAvailableBytes(urlConnection, 0, responseCode);
             String mime = urlConnection.getContentType();
             inputStream = urlConnection.getInputStream();
             this.sourceInfo = new SourceInfo(sourceInfo.url, length, mime);

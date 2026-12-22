@@ -26,11 +26,14 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.net.ssl.HostnameVerifier;
@@ -80,12 +83,15 @@ public class HttpProxyCacheServer {
     private static volatile HttpProxyCacheServer sInstance;
 
     private final Object clientsLock = new Object();
-    private final ExecutorService socketProcessor = Executors.newFixedThreadPool(8);
+    private final String proxyToken = UUID.randomUUID().toString();
+    private final ExecutorService socketProcessor = new ThreadPoolExecutor(8, 8, 0L,
+            TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(32));
     private final Map<String, HttpProxyCacheServerClients> clientsMap = new ConcurrentHashMap<>();
     /** URL request admission state, guarded by clientsLock. */
     private final Set<String> mBlockedRequestUrls = new HashSet<>();
     private final Map<String, Long> mRequestSequenceFloor = new HashMap<>();
     private long mAcceptedRequestSequence;
+    private long mGlobalRequestSequenceFloor;
     private final ServerSocket serverSocket;
     private final int port;
     private final Thread waitConnectionThread;
@@ -247,7 +253,8 @@ public class HttpProxyCacheServer {
     }
 
     private String appendToProxyUrl(String url) {
-        return String.format(Locale.US, "http://%s:%d/%s", PROXY_HOST, port, ProxyCacheUtils.encode(url));
+        return String.format(Locale.US, "http://%s:%d/%s/%s", PROXY_HOST, port,
+                proxyToken, ProxyCacheUtils.encode(url));
     }
 
     public File getCacheFile(String url) {
@@ -374,25 +381,40 @@ public class HttpProxyCacheServer {
     /**
      * Deletes all cache files, including unfinished {@code .download} temp files.
      * <p>
-     * <b>Note:</b> this only removes files from the cache directory. It does not stop
-     * any in-flight download. When preload is in use, callers should also cancel
-     * preload tasks (see {@code PreloadManager#clearAllCache()}), otherwise those
-     * tasks keep writing into the deleted {@code .download} files.
+     * Active proxy requests are stopped before deletion. Players using a previously returned
+     * file URI are outside the proxy's control and should be stopped by the caller first.
      *
      * @return {@code true} if all cache files were deleted successfully.
      */
     public boolean clearAllCache() {
-        return StorageUtils.deleteFiles(config.cacheRoot);
+        synchronized (clientsLock) {
+            mGlobalRequestSequenceFloor = mAcceptedRequestSequence;
+            for (HttpProxyCacheServerClients clients : clientsMap.values()) {
+                clients.shutdown();
+            }
+            clientsMap.clear();
+            return StorageUtils.deleteFiles(config.cacheRoot);
+        }
     }
 
     /**
      * Deletes both the completed cache file and the unfinished {@code .download}
-     * temp file for the given url.
+     * temp file for the given url. Active proxy requests for the URL are stopped.
+     * Callers should first stop players using a previously returned file URI.
      *
      * @param url the original video url.
      * @return {@code true} if all related files were deleted successfully.
      */
     public boolean clearCacheFile(String url) {
+        synchronized (clientsLock) {
+            return clearCacheFileLocked(url);
+        }
+    }
+
+    private boolean clearCacheFileLocked(String url) {
+        mRequestSequenceFloor.put(url, mAcceptedRequestSequence);
+        HttpProxyCacheServerClients clients = clientsMap.remove(url);
+        if (clients != null) clients.shutdown();
         File tempFile = getTempCacheFile(url);
         File cacheFile = getCacheFile(url);
         File tempMetaFile = new File(tempFile.getParentFile(), tempFile.getName() + ".meta");
@@ -485,7 +507,14 @@ public class HttpProxyCacheServer {
     private void processSocket(Socket socket, long requestSequence) {
         try {
             GetRequest request = GetRequest.read(socket.getInputStream());
-            String url = ProxyCacheUtils.decode(request.uri);
+            String url;
+            if (pinger.isPingRequest(request.uri)) {
+                url = request.uri;
+            } else {
+                String prefix = proxyToken + "/";
+                if (!request.uri.startsWith(prefix)) return;
+                url = ProxyCacheUtils.decode(request.uri.substring(prefix.length()));
+            }
             HttpProxyCacheServerClients clients = null;
             synchronized (clientsLock) {
                 if (!isRequestAllowedLocked(url, requestSequence)) {
@@ -516,6 +545,7 @@ public class HttpProxyCacheServer {
     }
 
     private boolean isRequestAllowedLocked(String url, long requestSequence) {
+        if (requestSequence <= mGlobalRequestSequenceFloor) return false;
         if (mBlockedRequestUrls.contains(url)) return false;
         Long minimumSequence = mRequestSequenceFloor.get(url);
         return minimumSequence == null || requestSequence > minimumSequence;

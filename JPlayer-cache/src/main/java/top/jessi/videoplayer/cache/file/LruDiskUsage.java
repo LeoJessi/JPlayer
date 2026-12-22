@@ -39,8 +39,6 @@ public abstract class LruDiskUsage implements DiskUsage {
             Collections.newSetFromMap(new ConcurrentHashMap<File, Boolean>());
     /** 最近一次 touch 的缓存目录，供定时清理使用。 */
     private volatile File mCacheDirectory;
-    /** 串行化所有 trim，避免 touch 触发的清理与定时清理并发删同一个文件。 */
-    private final Object mTrimLock = new Object();
 
     protected LruDiskUsage() {
         schedulerThread.scheduleWithFixedDelay(new Runnable() {
@@ -52,17 +50,13 @@ public abstract class LruDiskUsage implements DiskUsage {
     }
 
     @Override
-    public void markActive(File file) {
-        if (file != null) {
-            mActiveFiles.add(file);
-        }
+    public synchronized void markActive(File file) {
+        if (file != null) mActiveFiles.add(file);
     }
 
     @Override
-    public void markInactive(File file) {
-        if (file != null) {
-            mActiveFiles.remove(file);
-        }
+    public synchronized void markInactive(File file) {
+        if (file != null) mActiveFiles.remove(file);
     }
 
     @Override
@@ -105,30 +99,28 @@ public abstract class LruDiskUsage implements DiskUsage {
 
     protected abstract boolean accept(File file, long totalSize, int totalCount);
 
-    private void trim(List<File> files) {
-        synchronized (mTrimLock) {
-            long totalSize = countTotalSize(files);
-            int totalCount = files.size();
-            for (File file : files) {
-                // 正在读写的文件不能删：删掉后写入会落到已 unlink 的 inode 上，数据静默丢失。
-                if (mActiveFiles.contains(file)) {
-                    continue;
-                }
-                boolean accepted = accept(file, totalSize, totalCount);
-                if (!accepted) {
-                    long fileSize = file.length();
-                    boolean deleted = file.delete();
-                    if (deleted) {
-                        File metaFile = new File(file.getParentFile(), file.getName() + ".meta");
-                        if (metaFile.exists() && !metaFile.delete()) {
-                            Logger.warn("Error deleting cache metadata " + metaFile);
-                        }
-                        totalCount--;
-                        totalSize -= fileSize;
-                        Logger.info("Cache file " + file + " is deleted because it exceeds cache limit");
-                    } else if (file.exists()) {
-                        Logger.error("Error deleting file " + file + " for trimming cache");
+    private synchronized void trim(List<File> files) {
+        long totalSize = countTotalSize(files);
+        int totalCount = files.size();
+        for (File file : files) {
+            // 正在读写的文件不能删：删掉后写入会落到已 unlink 的 inode 上，数据静默丢失。
+            if (mActiveFiles.contains(file)) {
+                continue;
+            }
+            boolean accepted = accept(file, totalSize, totalCount);
+            if (!accepted) {
+                long fileSize = file.length();
+                boolean deleted = file.delete();
+                if (deleted) {
+                    File metaFile = new File(file.getParentFile(), file.getName() + ".meta");
+                    if (metaFile.exists() && !metaFile.delete()) {
+                        Logger.warn("Error deleting cache metadata " + metaFile);
                     }
+                    totalCount--;
+                    totalSize -= fileSize;
+                    Logger.info("Cache file " + file + " is deleted because it exceeds cache limit");
+                } else if (file.exists()) {
+                    Logger.error("Error deleting file " + file + " for trimming cache");
                 }
             }
         }
