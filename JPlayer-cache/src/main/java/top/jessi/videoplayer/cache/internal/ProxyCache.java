@@ -222,7 +222,7 @@ class ProxyCache {
                             cache.appendAt(offset, buffer, readBytes);
                         }
                         offset += readBytes;
-                        notifyNewCacheDataAvailable(offset, sourceAvailable);
+                        notifyNewCacheDataAvailable(cache.available(), sourceAvailable);
                         if (offset - sourceReadOffset >= MAX_READ_AHEAD_BYTES) {
                             hitReadAheadLimit = true;
                             Logger.debug("Source read-ahead limit reached at " + offset
@@ -233,6 +233,10 @@ class ProxyCache {
                     if (hitReadAheadLimit) {
                         // 读满预读量即结束（非 EOF），后续由 read() 再次发起续传。
                         return;
+                    }
+                    if (sourceAvailable >= 0 && offset < sourceAvailable) {
+                        throw new ProxyCacheException("Unexpected end of source at " + offset
+                                + " of " + sourceAvailable);
                     }
                     reachedEof = true;
                 } catch (Throwable e) {
@@ -253,7 +257,9 @@ class ProxyCache {
             }
             if (reachedEof) {
                 tryComplete();
-                onSourceRead();
+                if (cache.isCompleted()) {
+                    onSourceRead();
+                }
             }
         } catch (Throwable e) {
             if (stopped || Thread.currentThread().isInterrupted()) {
@@ -269,7 +275,14 @@ class ProxyCache {
                     + " bytes=" + Math.max(0, offset - sourceReadOffset)
                     + " sourceLength=" + sourceAvailable
                     + " costMs=" + (SystemClock.elapsedRealtime() - sourceReadStartedAt));
-            notifyNewCacheDataAvailable(offset, sourceAvailable);
+            try {
+                notifyNewCacheDataAvailable(cache.available(), sourceAvailable);
+            } catch (ProxyCacheException e) {
+                onError(e);
+                synchronized (wc) {
+                    wc.notifyAll();
+                }
+            }
         }
     }
 

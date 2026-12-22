@@ -30,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.net.ssl.HostnameVerifier;
@@ -451,7 +452,15 @@ public class HttpProxyCacheServer {
                 synchronized (clientsLock) {
                     requestSequence = ++mAcceptedRequestSequence;
                 }
-                socketProcessor.submit(new SocketProcessorRunnable(socket, requestSequence));
+                try {
+                    socketProcessor.execute(new SocketProcessorRunnable(socket, requestSequence));
+                } catch (RejectedExecutionException e) {
+                    releaseSocket(socket);
+                    if (mShutdown) {
+                        break;
+                    }
+                    Logger.warn("Proxy socket task rejected");
+                }
             }
         } catch (IOException e) {
             onError(new ProxyCacheException("Error during waiting connection", e));

@@ -22,7 +22,8 @@ public interface Cache {
      * 支持离散区间的实现（如 {@code FileCache}）应覆盖此方法。
      */
     default boolean isCached(long offset, long length) throws ProxyCacheException {
-        return offset >= 0 && length >= 0 && offset + length <= available();
+        return offset >= 0 && length >= 0 && offset <= Long.MAX_VALUE - length
+                && offset + length <= available();
     }
 
     /**

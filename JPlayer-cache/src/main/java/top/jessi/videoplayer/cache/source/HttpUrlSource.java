@@ -17,6 +17,8 @@ import java.security.KeyManagementException;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
@@ -47,6 +49,7 @@ public class HttpUrlSource implements Source {
     private static final int MAX_REDIRECTS = 5;
     private static final int HTTP_TEMP_REDIRECT = 307;
     private static final int HTTP_PERM_REDIRECT = 308;
+    private static final Pattern CONTENT_RANGE = Pattern.compile("(?i)^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$");
     static final long DEFAULT_TIMEOUT_MS = 10_000L;
     /** 读取超时：比连接超时短，让卡死的连接尽快暴露并触发重试。 */
     static final long DEFAULT_READ_TIMEOUT_MS = 6_000L;
@@ -169,7 +172,35 @@ public class HttpUrlSource implements Source {
             throw new ProxyCacheException("Error opening connection for " + sourceInfo.url
                     + " with offset " + offset + ": server ignored Range request (responded 200)");
         }
+        if (responseCode == HTTP_PARTIAL) {
+            validateContentRange(connection, offset);
+        } else if (offset > 0) {
+            throw new ProxyCacheException("Unexpected response to range request: " + responseCode);
+        }
         return responseCode;
+    }
+
+    private void validateContentRange(HttpURLConnection connection, long offset)
+            throws ProxyCacheException {
+        String value = connection.getHeaderField("Content-Range");
+        Matcher matcher = CONTENT_RANGE.matcher(value == null ? "" : value.trim());
+        if (!matcher.matches()) {
+            throw new ProxyCacheException("Invalid Content-Range: " + value);
+        }
+        try {
+            long start = Long.parseLong(matcher.group(1));
+            long end = Long.parseLong(matcher.group(2));
+            String totalValue = matcher.group(3);
+            long total = "*".equals(totalValue) ? -1 : Long.parseLong(totalValue);
+            long contentLength = getContentLength(connection);
+            if (start != offset || end < start || end == Long.MAX_VALUE
+                    || (total >= 0 && end >= total)
+                    || (contentLength >= 0 && contentLength != end - start + 1)) {
+                throw new ProxyCacheException("Inconsistent Content-Range: " + value);
+            }
+        } catch (NumberFormatException e) {
+            throw new ProxyCacheException("Invalid Content-Range: " + value, e);
+        }
     }
 
     private long readSourceAvailableBytes(HttpURLConnection connection, long offset, int responseCode) throws IOException {
@@ -187,8 +218,8 @@ public class HttpUrlSource implements Source {
             if (sourceInfo.length > 0) {
                 return sourceInfo.length;
             }
-            return contentLength >= 0 && offset <= Long.MAX_VALUE - contentLength
-                    ? contentLength + offset : sourceInfo.length;
+            // A partial response without a total does not establish the object length.
+            return -1;
         }
         return sourceInfo.length;
     }

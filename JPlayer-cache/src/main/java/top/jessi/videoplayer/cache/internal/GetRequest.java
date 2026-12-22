@@ -1,7 +1,5 @@
 package top.jessi.videoplayer.cache.internal;
 
-import android.text.TextUtils;
-
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -19,6 +17,7 @@ import static top.jessi.videoplayer.cache.internal.Preconditions.checkNotNull;
  */
 public class GetRequest {
 
+    private static final int MAX_REQUEST_CHARS = 32 * 1024;
     private static final Pattern RANGE_HEADER_PATTERN = Pattern.compile("[R,r]ange:[ ]?bytes=(\\d*)-");
     private static final Pattern URL_PATTERN = Pattern.compile("GET /(.*) HTTP");
 
@@ -51,9 +50,21 @@ public class GetRequest {
     public static GetRequest read(InputStream inputStream) throws IOException {
         BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream, StandardCharsets.UTF_8));
         StringBuilder stringRequest = new StringBuilder();
-        String line;
-        while (!TextUtils.isEmpty(line = reader.readLine())) { // until new line (headers ending)
-            stringRequest.append(line).append('\n');
+        int character;
+        boolean lineEmpty = true;
+        while ((character = reader.read()) != -1) {
+            if (stringRequest.length() >= MAX_REQUEST_CHARS) {
+                throw new IOException("HTTP request headers exceed the size limit");
+            }
+            stringRequest.append((char) character);
+            if (character == '\n') {
+                if (lineEmpty) {
+                    break;
+                }
+                lineEmpty = true;
+            } else if (character != '\r') {
+                lineEmpty = false;
+            }
         }
         return new GetRequest(stringRequest.toString());
     }

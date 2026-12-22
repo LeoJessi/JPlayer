@@ -6,7 +6,8 @@ public final class Logger {
 
     private static final String TAG = "VideoCache";
 
-    private static boolean IS_DEBUG = true;
+    // URLs may contain credentials or signed query parameters; logging is opt-in.
+    private static volatile boolean IS_DEBUG = false;
 
     public static void setDebug(boolean isDebug) {
         IS_DEBUG = isDebug;
