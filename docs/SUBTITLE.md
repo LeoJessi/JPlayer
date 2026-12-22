@@ -10,6 +10,9 @@ videoView.setSubtitleBackgroundColor(0x99000000); // 半透明黑色，Color.TRA
 videoView.setSubtitleBackgroundResource(R.drawable.subtitle_gradient); // 渐变等 Drawable 资源
 videoView.setSubtitleMargins(leftPx, topPx, rightPx, bottomPx); // 单位 px
 videoView.setSubtitleDelay(500);        // 外挂字幕绝对延时，毫秒
+videoView.setOnSubtitleErrorListener(error -> {
+    // 外挂字幕加载或解析失败，回调在主线程执行
+});
 videoView.setSubtitlePath(path);        // 外挂字幕；null 切回内嵌字幕
 ```
 
@@ -29,9 +32,12 @@ videoView.setSubtitlePath(path);        // 外挂字幕；null 切回内嵌字�
 subtitleView.bindToMediaPlayer(player);
 subtitleView.setInitialSubtitleDelay(delayMillis);
 subtitleView.setSubtitleCacheDirectory(cacheDirectory); // 可选；null 表示不缓存
+subtitleView.setOnSubtitleErrorListener(error -> {
+    // 根据需要提示加载或解析失败；回调在主线程执行
+});
 subtitleView.setSubtitlePath(path);
 ```
 
 `path` 为本地文件路径或 HTTP(S) 地址；远程加载需要应用具备网络权限。`setInitialSubtitleDelay` 和 `setSubtitleDelay` 设置同一个相对原始字幕时间的绝对延时，单位为毫秒；正数推迟，负数提前，0 恢复原始时间。加载前或播放中均可设置，播放中在下次字幕刷新时生效，切换字幕后继续沿用。控件从窗口移除时会释放引擎；如果单独使用引擎，应在不再使用时调用 `destroy()`。
 
-加载器按扩展名分发 SRT、ASS、STL 和 TTML，未知扩展名会尝试解析；具体格式和样式的支持范围取决于现有解析器，需用实际字幕文件验证。远程加载使用系统网络接口，保留原来的请求头规则；字符集自动检测仍使用 juniversalchardet。部分解析器包含第三方版权及许可声明，源码中已保留。
+加载器按扩展名分发 SRT、ASS/SSA、STL 和 TTML，未知扩展名会尝试解析；本地及远程文件均限制为 8 MiB，TTML 限制为 2 MiB，最多解析 20000 条字幕，并限制文本行和字幕内容长度。没有有效字幕的文件按加载失败处理。播放器层加载外挂字幕失败后恢复接收内嵌字幕事件；能否立即显示取决于播放器是否已发出当前内嵌字幕。远程字幕缓存使用来源地址生成的前缀区分同名文件，后台写入原始内容；该缓存只负责写入，不会自动替代网络请求。重叠的外挂字幕按开始时间合并显示，原有单条字幕变化回调返回当前第一条字幕，结束时间采用不包含结束点的规则。具体格式和样式的支持范围取决于现有解析器，需用实际字幕文件验证。远程加载使用系统网络接口，保留原来的请求头规则；字符集自动检测仍使用 juniversalchardet。部分解析器包含第三方版权及许可声明，源码中已保留。

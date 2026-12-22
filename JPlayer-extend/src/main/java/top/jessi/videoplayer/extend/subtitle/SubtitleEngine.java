@@ -122,4 +122,8 @@ public interface SubtitleEngine {
         void onSubtitleChanged(@Nullable Subtitle subtitle);
     }
 
+    interface OnSubtitleErrorListener {
+        void onSubtitleError(Exception exception);
+    }
+
 }

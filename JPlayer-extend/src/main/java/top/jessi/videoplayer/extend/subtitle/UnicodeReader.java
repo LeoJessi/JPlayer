@@ -37,28 +37,24 @@ public class UnicodeReader extends Reader {
 
         int n = tempIn.read(bom, 0, bom.length);
         int unread;
-        if ((bom[0] == 0) && (bom[1] == 0) &&
+        if (n == 4 && (bom[0] == 0) && (bom[1] == 0) &&
                 (bom[2] == -2) && (bom[3] == -1)) {
             this.encoding = "UTF-32BE";
             unread = n - 4;
+        } else if (n == 4 && bom[0] == -1 && bom[1] == -2 && bom[2] == 0 && bom[3] == 0) {
+            this.encoding = "UTF-32LE";
+            unread = n - 4;
         } else {
-            if (n == 4) {
-                if ((bom[0] == -1) && (bom[1] == -2) && (bom[2] == 0) && (bom[3] == 0)) {
-                    this.encoding = "UTF-32LE";
-                    unread = n - 4;
-                    //break label240;
-                }
-            }
-            if ((bom[0] == -17) && (bom[1] == -69) &&
+            if (n >= 3 && (bom[0] == -17) && (bom[1] == -69) &&
                     (bom[2] == -65)) {
                 this.encoding = "UTF-8";
                 unread = n - 3;
             } else {
-                if ((bom[0] == -2) && (bom[1] == -1)) {
+                if (n >= 2 && (bom[0] == -2) && (bom[1] == -1)) {
                     this.encoding = "UTF-16BE";
                     unread = n - 2;
                 } else {
-                    if ((bom[0] == -1) && (bom[1] == -2)) {
+                    if (n >= 2 && (bom[0] == -1) && (bom[1] == -2)) {
                         this.encoding = "UTF-16LE";
                         unread = n - 2;
                     } else {

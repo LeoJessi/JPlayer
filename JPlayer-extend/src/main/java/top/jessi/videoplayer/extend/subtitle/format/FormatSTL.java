@@ -401,12 +401,12 @@ public class FormatSTL implements TimedTextFileFormat {
                             break;
                         case -118:
                             //line break
-                            currentCaption.content += text + "<br />"; //line could be trimmed here
+                            currentCaption.content += android.text.TextUtils.htmlEncode(text) + "<br />";
                             text = "";
                             break;
                         case -113:
                             //end of caption
-                            currentCaption.content += text; //line could be trimmed here
+                            currentCaption.content += android.text.TextUtils.htmlEncode(text);
                             text = "";
                             //we check the style
                             if (underline)
@@ -436,11 +436,7 @@ public class FormatSTL implements TimedTextFileFormat {
                             //we save the style
                             currentCaption.style = style;
                             //and save the caption
-                            int key = currentCaption.start.mseconds;
-                            //in case the key is already there, we increase it by a millisecond, since no duplicates
-							// are allowed
-                            while (tto.captions.containsKey(key)) key++;
-                            tto.captions.put(key, currentCaption);
+                            tto.addCaption(currentCaption);
                             //we end the loop
                             i = textField.length;
                             break;

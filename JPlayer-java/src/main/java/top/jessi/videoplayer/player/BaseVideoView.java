@@ -59,6 +59,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
     @Nullable private SubtitleLayer mSubtitleLayer;
     @Nullable private String mSubtitlePath;
     @Nullable private File mSubtitleCacheDirectory;
+    @Nullable private SubtitleLayer.OnErrorListener mSubtitleErrorListener;
     private boolean mSubtitleEnabled = true;
     private int mSubtitleDelay;
     private float mSubtitleTextSizePx;
@@ -302,6 +303,9 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
             mSubtitleLayer.setBackgroundColor(mSubtitleBackgroundColor);
         }
         mSubtitleLayer.setCacheDirectory(mSubtitleCacheDirectory);
+        mSubtitleLayer.setOnErrorListener(exception -> {
+            if (mSubtitleErrorListener != null) mSubtitleErrorListener.onSubtitleError(exception);
+        });
         View view = mSubtitleLayer.getView();
         LayoutParams params = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -323,6 +327,11 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
     public void setSubtitlePath(@Nullable String path) {
         mSubtitlePath = path;
         if (mSubtitleLayer != null) mSubtitleLayer.setSubtitlePath(path);
+    }
+
+    /** 字幕加载失败时在主线程回调；仅适用于支持外挂字幕的字幕层。 */
+    public void setOnSubtitleErrorListener(@Nullable SubtitleLayer.OnErrorListener listener) {
+        mSubtitleErrorListener = listener;
     }
 
     /** 设置外挂字幕相对原始时间的绝对延时（毫秒）。 */

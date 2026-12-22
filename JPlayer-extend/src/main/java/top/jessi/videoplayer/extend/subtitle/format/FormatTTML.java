@@ -57,6 +57,10 @@ public class FormatTTML implements TimedTextFileFormat {
         DocumentBuilderFactory dbFactory = DocumentBuilderFactory.newInstance();
         DocumentBuilder dBuilder;
         try {
+            dbFactory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            dbFactory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+            dbFactory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+            dbFactory.setExpandEntityReferences(false);
             dBuilder = dbFactory.newDocumentBuilder();
             Document doc = dBuilder.parse(is);
             doc.getDocumentElement().normalize();
@@ -73,6 +77,9 @@ public class FormatTTML implements TimedTextFileFormat {
             NodeList styleN = doc.getElementsByTagName("style");
             //we recover the timed text elements
             NodeList captionsN = doc.getElementsByTagName("p");
+            if (captionsN.getLength() > TimedTextObject.MAX_CAPTIONS || styleN.getLength() > 5000) {
+                throw new IOException("TTML has too many cues or styles");
+            }
             //regions of the layout could also be recovered this way
 
             tto.warnings += "Styling attributes are only recognized inside a style definition, to be referenced later" +
@@ -218,23 +225,24 @@ public class FormatTTML implements TimedTextFileFormat {
 
                 //we save the text
                 NodeList textN = node.getChildNodes();
+                StringBuilder captionText = new StringBuilder();
                 for (int j = 0; j < textN.getLength(); j++) {
                     if (textN.item(j).getNodeName().equals("#text"))
-                        caption.content += textN.item(j).getTextContent().trim();
+                        captionText.append(android.text.TextUtils.htmlEncode(textN.item(j).getTextContent().trim()));
                     else if (textN.item(j).getNodeName().equals("br"))
-                        caption.content += "<br />";
+                        captionText.append("<br />");
+
+                    if (captionText.length() > 65536) throw new IOException("TTML cue exceeds size limit");
 
                 }
+                caption.content = captionText.toString();
                 //is this check worth it?
                 if (caption.content.replaceAll("<br />", "").trim().isEmpty())
                     validCaption = false;
 
                 //and save the caption
                 if (validCaption) {
-                    int key = caption.start.mseconds;
-                    //in case the key is already there, we increase it by a millisecond, since no duplicates are allowed
-                    while (tto.captions.containsKey(key)) key++;
-                    tto.captions.put(key, caption);
+                    tto.addCaption(caption);
                 }
 
             }

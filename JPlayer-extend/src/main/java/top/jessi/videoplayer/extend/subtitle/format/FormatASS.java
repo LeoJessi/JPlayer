@@ -61,7 +61,7 @@ public class FormatASS implements TimedTextFileFormat {
         String[] dialogueFormat;
 
         //first lets load the file
-        InputStreamReader in = new InputStreamReader(is);
+        InputStreamReader in = new InputStreamReader(is, "UTF-8");
         BufferedReader br = new BufferedReader(in);
 
         String line;
@@ -172,11 +172,7 @@ public class FormatASS implements TimedTextFileFormat {
                                 caption = parseDialogueForASS(line.split(":", 2)[1].trim().split(",", 10),
 										dialogueFormat, timer, tto);
                                 //and save the caption
-                                int key = caption.start.mseconds;
-                                //in case the key is already there, we increase it by a millisecond, since no
-								// duplicates are allowed
-                                while (tto.captions.containsKey(key)) key++;
-                                tto.captions.put(key, caption);
+                                tto.addCaption(caption);
                             }
                             //next line
                             lineCounter++;
@@ -330,7 +326,11 @@ public class FormatASS implements TimedTextFileFormat {
             line += ",,0000,0000,0000,,";
 
             //we add the caption text with \N as line breaks  and clean of XML
-            line += current.content.replaceAll("<br />", "�N").replaceAll("\\<.*?\\>", "").replace('�', '\\');
+            String[] textLines = current.content.split("<br />", -1);
+            for (int i = 0; i < textLines.length; i++) {
+                if (i > 0) line += "\\N";
+                line += current.plainText ? textLines[i] : android.text.Html.fromHtml(textLines[i]).toString();
+            }
             //and we add the caption line
             file.add(index++, line);
         }
@@ -492,7 +492,8 @@ public class FormatASS implements TimedTextFileFormat {
         //all information from fields 10 onwards are the caption text therefore needn't be split
         String captionText = line[9];
         //text is cleaned before being inserted into the caption
-        newCaption.content = captionText.replaceAll("\\{.*?\\}", "").replace("\n", "<br />").replace("\\N", "<br />");
+        newCaption.content = android.text.TextUtils.htmlEncode(captionText.replaceAll("\\{.*?\\}", ""))
+                .replace("\n", "<br />").replace("\\N", "<br />").replace("\\n", "<br />");
 
         for (int i = 0; i < dialogueFormat.length; i++) {
             //we go through every format parameter and save the interesting values

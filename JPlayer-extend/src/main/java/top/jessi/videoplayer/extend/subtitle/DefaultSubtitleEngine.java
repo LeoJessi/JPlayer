@@ -37,9 +37,10 @@ import top.jessi.videoplayer.extend.subtitle.model.Subtitle;
 import top.jessi.videoplayer.extend.subtitle.runtime.AppTaskExecutor;
 
 import java.io.File;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.TreeMap;
+import java.util.UUID;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import top.jessi.videoplayer.player.AbstractPlayer;
@@ -57,13 +58,18 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
     private volatile Handler mWorkHandler;
     @Nullable
     private volatile List<Subtitle> mSubtitles;
+    private SubtitleIndex mIndex;
     private AbstractPlayer mMediaPlayer;
     private OnSubtitlePreparedListener mOnSubtitlePreparedListener;
     private OnSubtitleChangeListener mOnSubtitleChangeListener;
+    private OnActiveSubtitlesListener mOnActiveSubtitlesListener;
+    private OnSubtitleErrorListener mOnSubtitleErrorListener;
     private volatile int mSubtitleDelay;
     @Nullable
     private File mSubtitleCacheDirectory;
     private final AtomicInteger mLoadGeneration = new AtomicInteger();
+    private List<Subtitle> mLastActiveSubtitles;
+    private boolean mHasRendered;
 
     /**
      * 设置相对于原始字幕时间的延时，单位为毫秒。
@@ -110,29 +116,29 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
                     Log.d(TAG, "onSuccess: timedTextObject is null.");
                     return;
                 }
-                final TreeMap<Integer, Subtitle> captions = subtitleLoadSuccessResult.timedTextObject.captions;
-                if (captions == null) {
-                    Log.d(TAG, "onSuccess: captions is null.");
+                SubtitleIndex index = subtitleLoadSuccessResult.index;
+                if (index == null) {
+                    Log.e(TAG, "Missing subtitle index");
                     return;
                 }
-                mSubtitles = new ArrayList<>(captions.values());
+                mIndex = index;
+                mSubtitles = index.subtitles;
                 notifyPrepared();
 
                 String subtitlePath = subtitleLoadSuccessResult.subtitlePath;
                 File cacheDir = mSubtitleCacheDirectory;
                 if (cacheDir != null && !TextUtils.isEmpty(subtitleLoadSuccessResult.fileName)
-                        && subtitleLoadSuccessResult.content != null
+                        && subtitleLoadSuccessResult.bytes != null
                         && (subtitlePath.startsWith("http://") || subtitlePath.startsWith("https://"))) {
-                    if (!cacheDir.exists()) cacheDir.mkdirs();
-                    File cacheSubtitleFile = new File(cacheDir, new File(subtitleLoadSuccessResult.fileName).getName());
-                    FileUtils.writeSimple(subtitleLoadSuccessResult.content.getBytes(), cacheSubtitleFile);
+                    AppTaskExecutor.deskIO().execute(() -> cacheSubtitle(cacheDir, subtitleLoadSuccessResult, loadGeneration));
                 }
             }
 
             @Override
             public void onError(final Exception exception) {
                 if (loadGeneration != mLoadGeneration.get()) return;
-                Log.e(TAG, "onError: " + exception.getMessage());
+                Log.e(TAG, "Subtitle load failed", exception);
+                if (mOnSubtitleErrorListener != null) mOnSubtitleErrorListener.onSubtitleError(exception);
             }
         });
     }
@@ -142,7 +148,7 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
         mSubtitleDelay = milliseconds;
     }
 
-    private static String playSubtitleCacheKey;
+    private String playSubtitleCacheKey;
 
     public void setPlaySubtitleCacheKey(String cacheKey) {
         playSubtitleCacheKey = cacheKey;
@@ -157,6 +163,9 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
         mLoadGeneration.incrementAndGet();
         stop();
         mSubtitles = null;
+        mIndex = null;
+        mHasRendered = false;
+        mLastActiveSubtitles = null;
     }
 
     @Override
@@ -171,6 +180,7 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
             return;
         }
         stop();
+        mHasRendered = false;
         if (mWorkHandler != null) {
             mWorkHandler.sendEmptyMessageDelayed(MSG_REFRESH, REFRESH_INTERVAL);
         }
@@ -210,18 +220,22 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
             public boolean handleMessage(final Message msg) {
                 if (mWorkHandler != msg.getTarget()) return true;
                 try {
-                    long delay = REFRESH_INTERVAL;
                     if (mMediaPlayer != null && mMediaPlayer.isPlaying()) {
                         long position = mMediaPlayer.getCurrentPosition();
-                        Subtitle subtitle = SubtitleFinder.find(position - (long) mSubtitleDelay, mSubtitles);
-                        notifyRefreshUI(subtitle);
-
-                    }
-                    if (mWorkHandler == msg.getTarget()) {
-                        mWorkHandler.sendEmptyMessageDelayed(MSG_REFRESH, delay);
+                        List<Subtitle> active = mIndex == null ? java.util.Collections.emptyList()
+                                : mIndex.findAll(position - (long) mSubtitleDelay);
+                        if (!mHasRendered || !active.equals(mLastActiveSubtitles)) {
+                            mHasRendered = true;
+                            mLastActiveSubtitles = active;
+                            notifyRefreshUI(active);
+                        }
                     }
                 } catch (Exception e) {
-                    // ignored
+                    Log.e(TAG, "Subtitle refresh failed", e);
+                } finally {
+                    if (mWorkHandler == msg.getTarget()) {
+                        mWorkHandler.sendEmptyMessageDelayed(MSG_REFRESH, REFRESH_INTERVAL);
+                    }
                 }
                 return true;
             }
@@ -235,11 +249,41 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
         }
     }
 
-    private void notifyRefreshUI(final Subtitle subtitle) {
+    public void invalidateRenderedSubtitle() {
+        mHasRendered = false;
+    }
+
+    private void cacheSubtitle(File directory, SubtitleLoadSuccessResult result, int generation) {
+        File temporary = null;
+        try {
+            if (generation != mLoadGeneration.get()) return;
+            if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
+                throw new IOException("Cannot create subtitle cache directory");
+            }
+            String name = new File(result.fileName).getName();
+            String key = UUID.nameUUIDFromBytes(result.subtitlePath.getBytes("UTF-8")).toString();
+            File destination = new File(directory, key + "-" + name);
+            temporary = File.createTempFile("subtitle-", ".tmp", directory);
+            try (FileOutputStream output = new FileOutputStream(temporary)) {
+                output.write(result.bytes);
+            }
+            if (generation == mLoadGeneration.get() && !temporary.renameTo(destination)) {
+                throw new IOException("Cannot replace cached subtitle");
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "Unable to cache subtitle", e);
+        } finally {
+            if (temporary != null && temporary.exists()) temporary.delete();
+        }
+    }
+
+    private void notifyRefreshUI(final List<Subtitle> active) {
         final int generation = mLoadGeneration.get();
         AppTaskExecutor.mainThread().execute(() -> {
+            if (generation != mLoadGeneration.get()) return;
+            if (mOnActiveSubtitlesListener != null) mOnActiveSubtitlesListener.onActiveSubtitles(active);
             if (generation == mLoadGeneration.get() && mOnSubtitleChangeListener != null) {
-                mOnSubtitleChangeListener.onSubtitleChanged(subtitle);
+                mOnSubtitleChangeListener.onSubtitleChanged(active.isEmpty() ? null : active.get(0));
             }
         });
     }
@@ -258,6 +302,18 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
     @Override
     public void setOnSubtitleChangeListener(final OnSubtitleChangeListener listener) {
         mOnSubtitleChangeListener = listener;
+    }
+
+    public void setOnSubtitleErrorListener(@Nullable OnSubtitleErrorListener listener) {
+        mOnSubtitleErrorListener = listener;
+    }
+
+    public interface OnActiveSubtitlesListener {
+        void onActiveSubtitles(List<Subtitle> subtitles);
+    }
+
+    public void setOnActiveSubtitlesListener(@Nullable OnActiveSubtitlesListener listener) {
+        mOnActiveSubtitlesListener = listener;
     }
 
 }

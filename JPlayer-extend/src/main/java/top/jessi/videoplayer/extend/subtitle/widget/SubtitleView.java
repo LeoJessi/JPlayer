@@ -34,6 +34,7 @@ import android.text.Html;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.AttributeSet;
+import android.util.Log;
 import android.view.ViewGroup;
 import android.widget.TextView;
 
@@ -61,6 +62,8 @@ public class SubtitleView extends TextView
 
     private DefaultSubtitleEngine mSubtitleEngine;
     private boolean mDestroyOnDetach = true;
+    private OnSubtitlePreparedListener externalPreparedListener;
+    private OnSubtitleChangeListener externalChangeListener;
 
     /** 播放器容器切换全屏时会临时脱离窗口，可由容器负责释放。 */
     public void setDestroyOnDetach(boolean destroyOnDetach) {
@@ -109,33 +112,53 @@ public class SubtitleView extends TextView
         backGroundText.setBackgroundColor(Color.TRANSPARENT);
         mSubtitleEngine = new DefaultSubtitleEngine();
         mSubtitleEngine.setOnSubtitlePreparedListener(this);
-        mSubtitleEngine.setOnSubtitleChangeListener(this);
+        mSubtitleEngine.setOnActiveSubtitlesListener(this::renderActiveSubtitles);
     }
 
     @Override
     public void onSubtitlePrepared(@Nullable final List<Subtitle> subtitles) {
         start();
+        if (externalPreparedListener != null) externalPreparedListener.onSubtitlePrepared(subtitles);
     }
 
     @Override
     public void onSubtitleChanged(@Nullable final Subtitle subtitle) {
-        if (subtitle == null) {
-            setText(EMPTY_TEXT);
+        renderSubtitle(subtitle);
+        if (externalChangeListener != null) externalChangeListener.onSubtitleChanged(subtitle);
+    }
+
+    private void renderActiveSubtitles(List<Subtitle> active) {
+        if (active.size() <= 1) {
+            onSubtitleChanged(active.isEmpty() ? null : active.get(0));
             return;
         }
-        String text = subtitle.content;
-        text = text.replaceAll("(?:\\r\\n)", "<br />");
-        text = text.replaceAll("(?:\\r)", "<br />");
-        text = text.replaceAll("(?:\\n)", "<br />");
-        text = text.replaceAll("\\\\N", "<br />");
-        text = text.replaceAll("\\{[\\s\\S]*?\\}", "");
-        text = text.replaceAll("^.*?,.*?,.*?,.*?,.*?,.*?,.*?,.*?,.*?,", "");
-        setText(Html.fromHtml(text));
+        android.text.SpannableStringBuilder combined = new android.text.SpannableStringBuilder();
+        for (Subtitle item : active) {
+            if (combined.length() > 0) combined.append('\n');
+            combined.append(formatSubtitle(item));
+        }
+        setText(combined);
+        if (externalChangeListener != null) externalChangeListener.onSubtitleChanged(active.get(0));
+    }
+
+    private void renderSubtitle(@Nullable Subtitle subtitle) {
+        if (subtitle == null) {
+            setText(EMPTY_TEXT);
+        } else {
+            setText(formatSubtitle(subtitle));
+        }
+    }
+
+    private CharSequence formatSubtitle(Subtitle subtitle) {
+        String text = subtitle.content == null ? "" : subtitle.content;
+        if (subtitle.plainText) return text;
+        return Html.fromHtml(text.replace("\r\n", "<br />").replace("\r", "<br />").replace("\n", "<br />"));
     }
 
     @Override
     public void setSubtitlePath(final String path) {
         isInternal = false;
+        setText(EMPTY_TEXT);
         mSubtitleEngine.setSubtitlePath(path);
     }
 
@@ -164,6 +187,10 @@ public class SubtitleView extends TextView
     public void reset() {
         mSubtitleEngine.reset();
         setText(EMPTY_TEXT);
+    }
+
+    public void invalidateRenderedSubtitle() {
+        mSubtitleEngine.invalidateRenderedSubtitle();
     }
 
     @Override
@@ -198,12 +225,16 @@ public class SubtitleView extends TextView
 
     @Override
     public void setOnSubtitlePreparedListener(final OnSubtitlePreparedListener listener) {
-        mSubtitleEngine.setOnSubtitlePreparedListener(listener);
+        externalPreparedListener = listener;
     }
 
     @Override
     public void setOnSubtitleChangeListener(final OnSubtitleChangeListener listener) {
-        mSubtitleEngine.setOnSubtitleChangeListener(listener);
+        externalChangeListener = listener;
+    }
+
+    public void setOnSubtitleErrorListener(@Nullable OnSubtitleErrorListener listener) {
+        mSubtitleEngine.setOnSubtitleErrorListener(listener);
     }
 
     @Override

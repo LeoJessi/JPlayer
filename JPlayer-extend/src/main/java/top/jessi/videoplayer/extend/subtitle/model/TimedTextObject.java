@@ -60,6 +60,28 @@ public class TimedTextObject {
     //list of captions (begin time, reference)
     //represented by a tree map to maintain order
     public TreeMap<Integer, Subtitle> captions;
+    private final java.util.HashMap<Integer, Integer> nextCaptionKeys = new java.util.HashMap<>();
+    public static final int MAX_CAPTIONS = 20000;
+
+    /** Stores overlapping start times without repeatedly scanning from the first key. */
+    public void addCaption(Subtitle caption) {
+        if (captions.size() >= MAX_CAPTIONS) throw new IllegalArgumentException("Too many subtitle cues");
+        int start = caption.start.mseconds;
+        int key = start;
+        while (captions.containsKey(key)) {
+            if (key == Integer.MAX_VALUE) throw new IllegalArgumentException("Too many subtitles at one time");
+            Integer next = nextCaptionKeys.get(key);
+            key = next != null && next > key ? next : key + 1;
+        }
+        int cursor = start;
+        while (cursor != key && captions.containsKey(cursor)) {
+            Integer next = nextCaptionKeys.get(cursor);
+            nextCaptionKeys.put(cursor, key);
+            cursor = next != null && next > cursor ? next : cursor + 1;
+        }
+        captions.put(key, caption);
+        if (key < Integer.MAX_VALUE) nextCaptionKeys.put(key, key + 1);
+    }
 
     //to store non fatal errors produced during parsing
     public String warnings;

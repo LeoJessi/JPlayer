@@ -42,29 +42,19 @@ public class SubtitleFinder {
 
     @Nullable
     public static Subtitle find(long position, List<Subtitle> subtitles) {
-        if (subtitles == null || subtitles.isEmpty()) {
-            return null;
-        }
-        int start = 0;
-        int end = subtitles.size() - 1;
-        while (start <= end) {
-            int middle = (start + end) / 2;
-            Subtitle middleSubtitle = subtitles.get(middle);
-            if (position < middleSubtitle.start.mseconds) {
-                if (position > middleSubtitle.end.mseconds) {
-                    return middleSubtitle;
-                }
-                end = middle - 1;
-            } else if (position > middleSubtitle.end.mseconds) {
-                if (position < middleSubtitle.start.mseconds) {
-                    return middleSubtitle;
-                }
-                start = middle + 1;
-            } else if (position >= middleSubtitle.start.mseconds
-                    && position <= middleSubtitle.end.mseconds) {
-                return middleSubtitle;
-            }
-        }
-        return null;
+        List<Subtitle> active = findAll(position, subtitles);
+        return active.isEmpty() ? null : active.get(0);
     }
+
+    /** The input is ordered by actual start time; intervals may overlap. */
+    public static List<Subtitle> findAll(long position, List<Subtitle> subtitles) {
+        List<Subtitle> active = new java.util.ArrayList<>();
+        if (subtitles == null) return active;
+        for (Subtitle subtitle : subtitles) {
+            if (subtitle.start.mseconds > position) break;
+            if (position < subtitle.end.mseconds) active.add(subtitle);
+        }
+        return active;
+    }
+
 }

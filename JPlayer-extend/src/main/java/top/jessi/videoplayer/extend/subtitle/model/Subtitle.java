@@ -37,4 +37,7 @@ public class Subtitle {
 
     public String content = "";
 
+    /** Content is literal player text rather than subtitle markup. */
+    public boolean plainText;
+
 }

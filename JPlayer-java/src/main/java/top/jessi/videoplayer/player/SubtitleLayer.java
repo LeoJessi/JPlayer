@@ -15,6 +15,8 @@ public interface SubtitleLayer {
     void setBackgroundColor(int color);
     void setBackgroundResource(int resourceId);
     void setCacheDirectory(File directory);
+    interface OnErrorListener { void onSubtitleError(Exception exception); }
+    default void setOnErrorListener(OnErrorListener listener) { }
     void onTimedText(TimedText text);
     void clear();
     void release();

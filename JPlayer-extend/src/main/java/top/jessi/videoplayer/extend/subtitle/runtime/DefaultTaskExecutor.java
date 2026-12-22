@@ -40,7 +40,7 @@ import java.util.concurrent.Executors;
 public class DefaultTaskExecutor extends TaskExecutor {
 
     @Nullable
-    private Handler mMainHandler;
+    private volatile Handler mMainHandler;
     private final Object mLock = new Object();
     private ExecutorService mDeskIO = Executors.newFixedThreadPool(3);
 
@@ -53,7 +53,7 @@ public class DefaultTaskExecutor extends TaskExecutor {
     public void postToMainThread(final Runnable task) {
         if (mMainHandler == null) {
             synchronized (mLock) {
-                mMainHandler = new Handler(Looper.getMainLooper());
+                if (mMainHandler == null) mMainHandler = new Handler(Looper.getMainLooper());
             }
         }
         mMainHandler.post(task);
