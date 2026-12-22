@@ -506,7 +506,7 @@ public class HttpProxyCacheServer {
 
     private void processSocket(Socket socket, long requestSequence) {
         try {
-            GetRequest request = GetRequest.read(socket.getInputStream());
+            GetRequest request = GetRequest.read(socket);
             String url;
             if (pinger.isPingRequest(request.uri)) {
                 url = request.uri;
@@ -669,7 +669,7 @@ public class HttpProxyCacheServer {
         private long sourceTimeoutMs = DEFAULT_SOURCE_TIMEOUT_MS;
         private long sourceReadTimeoutMs = DEFAULT_SOURCE_READ_TIMEOUT_MS;
         private int socketTimeoutMs = DEFAULT_SOCKET_TIMEOUT_MS;
-        private boolean tolerateOutOfRangeRange = true;
+        private boolean tolerateOutOfRangeRange = false;
 
         public Builder(Context context) {
             this.sourceInfoStorage = SourceInfoStorageFactory.newSourceInfoStorage(context);
@@ -858,10 +858,10 @@ public class HttpProxyCacheServer {
 
         /**
          * Sets whether an out-of-range {@code Range} request should be tolerated.
-         * <p>When enabled (default), a request whose start offset is beyond the end of the media
+         * <p>When enabled, a request whose start offset is beyond the end of the media
          * is answered with the whole file starting at 0 instead of {@code 416}, so the client's
          * extractor can re-parse the file instead of failing the playback.
-         * <p>Disable to get strict HTTP {@code 416 RANGE NOT SATISFIABLE} responses.
+         * <p>Disabled by default, returning HTTP {@code 416 RANGE NOT SATISFIABLE}.
          *
          * @param tolerate {@code true} to answer with the whole file, {@code false} to return 416.
          * @return a builder.

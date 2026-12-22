@@ -26,10 +26,8 @@ import top.jessi.videoplayer.cache.CacheListener;
 import top.jessi.videoplayer.cache.HttpProxyCacheServer;
 import top.jessi.videoplayer.cache.ProxyCacheException;
 import top.jessi.videoplayer.cache.file.FileCache;
-import top.jessi.videoplayer.cache.source.HttpUrlSource;
 import top.jessi.videoplayer.cache.source.Source;
 import top.jessi.videoplayer.cache.source.SourceFactory;
-import top.jessi.videoplayer.cache.sourcestorage.SourceInfo;
 
 /**
  * {@link ProxyCache} that read http url and writes data to {@link Socket}
@@ -267,20 +265,22 @@ class HttpProxyCache extends ProxyCache {
         mResponseGuards.add(guard);
         try {
             OutputStream out = new BufferedOutputStream(socket.getOutputStream());
+            String mime = source.getMime();
+            long length = cache.isCompleted() ? cache.available() : source.length();
+            request = request.resolveRange(length);
             if (request.partial) {
-                long length = cache.isCompleted() ? cache.available() : source.knownLength();
-                if (length >= 0 && request.rangeOffset >= length && mTolerateOutOfRange) {
+                if (length > 0 && request.rangeOffset >= length && mTolerateOutOfRange) {
                     // 客户端（ExoPlayer 提取器）算出了超出文件末尾的偏移。
                     // 从 0 返回整个文件，让提取器重新解析，避免直接抛 416。
                     Logger.warn("Range 超出文件末尾，改为返回整个文件：offset=" + request.rangeOffset
                             + " length=" + length + " url=" + source.getUrl());
-                    request = request.withRangeOffset(0);
+                    request = request.withRangeOffset(0).resolveRange(length);
                 }
             }
-            String responseHeaders = newResponseHeaders(request);
+            String responseHeaders = buildResponseHeaders(request, mime, length);
             out.write(responseHeaders.getBytes(StandardCharsets.UTF_8));
             guard.touch();
-            if (isRangeNotSatisfiable(request)) {
+            if (request.partial && request.rangeOffset >= length) {
                 out.flush();
                 return;
             }
@@ -295,9 +295,10 @@ class HttpProxyCache extends ProxyCache {
                     + " cachedPrefix=" + cache.available()
                     + " complete=" + cache.isCompleted());
             if (cacheBacked) {
-                responseWithCache(out, offset, guard);
+                responseWithCache(out, offset, request.partial ? request.rangeEnd - offset + 1 : -1, guard);
             } else {
-                responseWithoutCache(out, offset, cacheSparseTail, guard);
+                responseWithoutCache(out, offset, request.partial ? request.rangeEnd - offset + 1 : -1,
+                        cacheSparseTail, guard);
             }
         } finally {
             guard.cancel();
@@ -308,21 +309,6 @@ class HttpProxyCache extends ProxyCache {
     private boolean shouldCacheSparseTail(long offset) throws ProxyCacheException {
         long sourceLength = source.knownLength();
         return sourceLength > 0 && offset >= Math.max(0, sourceLength - SPARSE_TAIL_CACHE_WINDOW);
-    }
-
-    private boolean isRangeNotSatisfiable(GetRequest request) throws ProxyCacheException {
-        if (!request.partial) {
-            return false;
-        }
-        long length = cache.isCompleted() ? cache.available() : source.knownLength();
-        boolean notSatisfiable = length >= 0 && request.rangeOffset >= length;
-        if (notSatisfiable) {
-            // 客户端（ExoPlayer 的 MP4 提取器）算出了超出文件末尾的偏移，代理按 HTTP 规范返回 416。
-            // 记录下来便于区分"客户端畸形请求"与"代理长度判断错误"。
-            Logger.warn("Range 超出文件末尾，返回 416：offset=" + request.rangeOffset
-                    + " length=" + length + " url=" + source.getUrl());
-        }
-        return notSatisfiable;
     }
 
     private boolean isUseCache(GetRequest request) throws ProxyCacheException {
@@ -344,28 +330,6 @@ class HttpProxyCache extends ProxyCache {
         return !sourceLengthKnown || !request.partial || request.rangeOffset <= cacheAvailable + sourceLength * NO_CACHE_BARRIER;
     }
 
-    private String newResponseHeaders(GetRequest request) throws IOException, ProxyCacheException {
-        long cacheAvailable = cache.available();
-        boolean cacheCompleted = cache.isCompleted();
-
-        // 优化：优先从数据库读取元数据，即使完全没有缓存也先尝试，避免额外网络请求
-        // 只要数据库有完整的元数据（length > 0 且 mime 不为空），就直接使用
-        if (source instanceof HttpUrlSource) {
-            SourceInfo info = ((HttpUrlSource) source).getSourceInfoDirect();
-            if (info != null && info.length > 0 && !android.text.TextUtils.isEmpty(info.mime)) {
-                // 数据库有完整元数据，直接使用，完全不调用 source.getMime() 或 source.length()
-                // 这样即使是首播（cacheAvailable == 0），只要之前预加载过或播放过，就能避免额外连接
-                long length = cacheCompleted ? cacheAvailable : info.length;
-                return buildResponseHeaders(request, info.mime, length);
-            }
-        }
-
-        // 只有数据库真的没有元数据时才连源站获取
-        String mime = source.getMime();
-        long length = cacheCompleted ? cacheAvailable : source.length();
-        return buildResponseHeaders(request, mime, length);
-    }
-
     private String buildResponseHeaders(GetRequest request, String mime, long length) {
         boolean mimeKnown = !TextUtils.isEmpty(mime);
         boolean lengthKnown = length >= 0;
@@ -378,32 +342,35 @@ class HttpProxyCache extends ProxyCache {
                     .append("Content-Length: 0\r\n\r\n")
                     .toString();
         }
-        long contentLength = request.partial ? length - request.rangeOffset : length;
+        long contentLength = request.partial ? request.rangeEnd - request.rangeOffset + 1 : length;
         boolean addRange = lengthKnown && request.partial;
         return new StringBuilder()
                 .append(request.partial ? "HTTP/1.1 206 PARTIAL CONTENT\r\n" : "HTTP/1.1 200 OK\r\n")
                 .append("Accept-Ranges: bytes\r\n")
+                .append("Connection: close\r\n")
                 .append(lengthKnown ? format("Content-Length: %d\r\n", contentLength) : "")
-                .append(addRange ? format("Content-Range: bytes %d-%d/%d\r\n", request.rangeOffset, length - 1, length) : "")
+                .append(addRange ? format("Content-Range: bytes %d-%d/%d\r\n", request.rangeOffset, request.rangeEnd, length) : "")
                 .append(mimeKnown ? format("Content-Type: %s\r\n", mime) : "")
                 .append("\r\n") // headers end
                 .toString();
     }
 
-    private void responseWithCache(OutputStream out, long offset, ResponseGuard guard)
+    private void responseWithCache(OutputStream out, long offset, long remaining, ResponseGuard guard)
             throws ProxyCacheException, IOException {
         byte[] buffer = new byte[DEFAULT_BUFFER_SIZE];
         int readBytes;
-        while (!mCanceled && !guard.isCanceled()
-                && (readBytes = read(buffer, offset, buffer.length)) != -1) {
+        while (!mCanceled && !guard.isCanceled() && remaining != 0
+                && (readBytes = read(buffer, offset, remaining < 0 ? buffer.length
+                        : (int) Math.min(buffer.length, remaining))) != -1) {
             out.write(buffer, 0, readBytes);
             offset += readBytes;
+            if (remaining > 0) remaining -= readBytes;
             guard.touch();
         }
         out.flush();
     }
 
-    private void responseWithoutCache(OutputStream out, long offset, boolean cacheSparseTail,
+    private void responseWithoutCache(OutputStream out, long offset, long remaining, boolean cacheSparseTail,
                                       ResponseGuard guard)
             throws ProxyCacheException, IOException {
         if (mCanceled) return;
@@ -423,7 +390,7 @@ class HttpProxyCache extends ProxyCache {
             sourceLength = Math.max(sourceLength, newSourceNoCache.length());
             byte[] buffer = new byte[DEFAULT_BUFFER_SIZE];
             int readBytes;
-            while (!mCanceled && !guard.isCanceled()) {
+            while (!mCanceled && !guard.isCanceled() && remaining != 0) {
                 readBytes = newSourceNoCache.read(buffer);
                 if (readBytes < 0) {
                     if (sourceLength < 0 || offset >= sourceLength) {
@@ -442,6 +409,7 @@ class HttpProxyCache extends ProxyCache {
                     sourceLength = Math.max(sourceLength, newSourceNoCache.length());
                     continue;
                 }
+                if (remaining > 0) readBytes = (int) Math.min((long) readBytes, remaining);
                 out.write(buffer, 0, readBytes);
                 guard.touch();
                 if (cacheSparseTail && !cache.isCompleted()) {
@@ -461,6 +429,7 @@ class HttpProxyCache extends ProxyCache {
                     }
                 }
                 offset += readBytes;
+                if (remaining > 0) remaining -= readBytes;
             }
             out.flush();
         } finally {

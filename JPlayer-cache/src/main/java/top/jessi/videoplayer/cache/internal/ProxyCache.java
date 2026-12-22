@@ -94,6 +94,9 @@ class ProxyCache {
         // 记录本次请求位置：readSource 会优先从这里续传，
         // 使"末尾 moov"这类离散区间也能被缓存，而不总是从顺序前缀开头重下。
         pendingRequestOffset = offset;
+        synchronized (wc) {
+            wc.notifyAll();
+        }
 
         boolean cacheHasEnoughData = cache.isCached(offset, requiredLength);
 
@@ -230,6 +233,17 @@ class ProxyCache {
                         }
                         offset += readBytes;
                         notifyNewCacheDataAvailable(cache.available(), sourceAvailable);
+                        if (sourceAvailable < 0 && source.isEofAtResourceEnd()) {
+                            // Keep the full response open: reopening an unknown-length response
+                            // as a 206 cannot establish whether its EOF ends the resource.
+                            synchronized (wc) {
+                                while (!isStopped() && offset - pendingRequestOffset >= MAX_READ_AHEAD_BYTES) {
+                                    wc.wait(1000);
+                                }
+                            }
+                            if (isStopped()) return;
+                            continue;
+                        }
                         if (offset - sourceReadOffset >= MAX_READ_AHEAD_BYTES) {
                             hitReadAheadLimit = true;
                             Logger.debug("Source read-ahead limit reached at " + offset
