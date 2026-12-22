@@ -28,6 +28,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import top.jessi.videoplayer.R;
 import top.jessi.videoplayer.controller.BaseVideoController;
@@ -139,6 +140,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      * OnStateChangeListener集合，保存了所有开发者设置的监听器
      */
     protected List<OnStateChangeListener> mOnStateChangeListeners;
+    private final CopyOnWriteArrayList<PlaybackStateObserver> mPlaybackStateObservers = new CopyOnWriteArrayList<>();
 
     /**
      * 进度管理器，设置之后播放器会记录播放进度，以便下次播放恢复进度
@@ -1218,6 +1220,9 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     protected void setPlayState(PlayState playState) {
         mCurrentPlayState = playState.getState();
+        for (PlaybackStateObserver observer : mPlaybackStateObservers) {
+            observer.onPlayStateChanged(playState);
+        }
         if (mSubtitleLayer != null && (mCurrentPlayState == STATE_ERROR
                 || mCurrentPlayState == STATE_PLAYBACK_COMPLETED)) mSubtitleLayer.clear();
         if (mVideoController != null) {
@@ -1256,6 +1261,20 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
         void onPlayerStateChanged(int playerState);
 
         void onPlayStateChanged(PlayState playState);
+    }
+
+    /** Playback observers are independent of the replaceable UI listener collection. */
+    public interface PlaybackStateObserver {
+        void onPlayStateChanged(PlayState playState);
+    }
+
+    /** Register and remove playback observers on the main thread. */
+    public void addPlaybackStateObserver(@NonNull PlaybackStateObserver observer) {
+        mPlaybackStateObservers.addIfAbsent(observer);
+    }
+
+    public void removePlaybackStateObserver(@NonNull PlaybackStateObserver observer) {
+        mPlaybackStateObservers.remove(observer);
     }
 
     /**

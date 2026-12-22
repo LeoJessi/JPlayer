@@ -75,7 +75,7 @@ public class TikTok2Activity extends BaseActivity<VideoView> {
         initViewPager();
         initVideoView();
         mPreloadManager = PreloadManager.getInstance(this);
-        mPreloadSession = mPreloadManager.createSession(this);
+        mPreloadSession = mPreloadManager.createSession(this, mVideoView);
         // 跨度用引擎默认值（向前 2、向后 5），短视频场景不需要改；
         // 需要调整时调用 mPreloadManager.setPreloadSpan(backward, forward)
 

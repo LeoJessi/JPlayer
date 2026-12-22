@@ -311,8 +311,9 @@ public class HttpProxyCacheServer {
     private void resumeRequestUrl(String url) {
         if (url == null || mShutdown) return;
         synchronized (clientsLock) {
-            mRequestSequenceFloor.put(url, mAcceptedRequestSequence);
-            mBlockedRequestUrls.remove(url);
+            if (mBlockedRequestUrls.remove(url)) {
+                mRequestSequenceFloor.put(url, mAcceptedRequestSequence);
+            }
         }
     }
 

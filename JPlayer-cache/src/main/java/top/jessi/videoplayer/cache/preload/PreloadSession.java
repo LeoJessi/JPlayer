@@ -14,6 +14,9 @@ import androidx.lifecycle.DefaultLifecycleObserver;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleOwner;
 
+import top.jessi.videoplayer.player.BaseVideoView;
+import top.jessi.videoplayer.player.PlayState;
+
 /**
  * 每页一个的预加载会话：持有 url 列表与当前下标，并负责计算预加载跨度。
  * <p>
@@ -32,6 +35,7 @@ import androidx.lifecycle.LifecycleOwner;
  *   <li>ON_RESUME：恢复预加载</li>
  *   <li>ON_DESTROY：释放资源并从引擎注销</li>
  * </ul>
+ * 绑定播放器时会自动监听播放状态，会话关闭时移除监听器。
  * <p>
  * 注意：预加载跨度基于<b>列表下标</b>而非稳定 id，因此调用 {@link #removeUrl(String)} 之后
  * 下标会发生偏移，调用方需要在增删数据后重新 {@link #setCurrentIndex(int)}。
@@ -39,6 +43,18 @@ import androidx.lifecycle.LifecycleOwner;
 public class PreloadSession implements DefaultLifecycleObserver {
 
     private final PreloadManager mManager;
+    private final Lifecycle mLifecycle;
+    private volatile BaseVideoView<?> mPlayer;
+    private volatile boolean mPlayerBuffering;
+    private final BaseVideoView.PlaybackStateObserver mPlaybackObserver = this::onPlayerStateChanged;
+
+    private void onPlayerStateChanged(PlayState playState) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            updatePlayerBuffering(playState.getState() == BaseVideoView.STATE_BUFFERING);
+        } else {
+            mMainHandler.post(this::syncPlayerBuffering);
+        }
+    }
 
     /**
      * url 列表。用 volatile 引用 + 不可变快照：主线程写、调度线程读，无需加锁。
@@ -102,9 +118,34 @@ public class PreloadSession implements DefaultLifecycleObserver {
     PreloadSession(PreloadManager manager, LifecycleOwner owner) {
         mManager = manager;
         Lifecycle lifecycle = owner.getLifecycle();
+        mLifecycle = lifecycle;
         // 创建时同步一次前后台状态（构造可能在 onCreate 中发生，此时还未 RESUMED）
         mResumed = lifecycle.getCurrentState().isAtLeast(Lifecycle.State.RESUMED);
         lifecycle.addObserver(this);
+    }
+
+    /** Called on the main thread before the session is published to the manager. */
+    void bindPlayer(BaseVideoView<?> player) {
+        mPlayer = player;
+        player.addPlaybackStateObserver(mPlaybackObserver);
+        syncPlayerBuffering();
+    }
+
+    private void syncPlayerBuffering() {
+        BaseVideoView<?> player = mPlayer;
+        if (mActive && player != null) {
+            updatePlayerBuffering(player.getCurrentPlayState() == BaseVideoView.STATE_BUFFERING);
+        }
+    }
+
+    private void updatePlayerBuffering(boolean buffering) {
+        if (!mActive || mPlayerBuffering == buffering) return;
+        mPlayerBuffering = buffering;
+        mManager.onSessionBufferingChanged();
+    }
+
+    boolean isActiveAndBuffering() {
+        return mActive && mResumed && mPlayerBuffering;
     }
 
     /**
@@ -188,10 +229,22 @@ public class PreloadSession implements DefaultLifecycleObserver {
      * before Android dispatches the lifecycle observer callback.
      */
     public void close() {
-        if (!mActive) return;
-        mActive = false;
+        final BaseVideoView<?> player;
+        synchronized (this) {
+            if (!mActive) return;
+            mActive = false;
+            player = mPlayer;
+            mPlayer = null;
+            mPlayerBuffering = false;
+        }
         mMainHandler.removeCallbacks(mIdleRunnable);
         mManager.unregisterSession(this);
+        Runnable detach = () -> {
+            if (player != null) player.removePlaybackStateObserver(mPlaybackObserver);
+            mLifecycle.removeObserver(this);
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) detach.run();
+        else mMainHandler.post(detach);
     }
 
     List<String> getUrlsSnapshot() {
@@ -257,12 +310,15 @@ public class PreloadSession implements DefaultLifecycleObserver {
     @Override
     public void onResume(LifecycleOwner owner) {
         mResumed = true;
+        syncPlayerBuffering();
+        mManager.onSessionBufferingChanged();
         mManager.scheduleCompute();
     }
 
     @Override
     public void onPause(LifecycleOwner owner) {
         mResumed = false;
+        mManager.onSessionBufferingChanged();
         // 置为后台后，本会话的 url 不再进入预加载跨度，computePreloadSpan 会自动取消其任务
         mManager.scheduleCompute();
     }
@@ -270,6 +326,5 @@ public class PreloadSession implements DefaultLifecycleObserver {
     @Override
     public void onDestroy(LifecycleOwner owner) {
         close();
-        owner.getLifecycle().removeObserver(this);
     }
 }

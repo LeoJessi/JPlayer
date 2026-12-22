@@ -1,7 +1,7 @@
 package top.jessi.videoplayer.cache.preload;
 
 import android.content.Context;
-import android.os.SystemClock;
+import android.os.Looper;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -30,6 +30,7 @@ import androidx.lifecycle.LifecycleOwner;
 
 import top.jessi.videoplayer.cache.HttpProxyCacheServer;
 import top.jessi.videoplayer.cache.internal.Logger;
+import top.jessi.videoplayer.player.BaseVideoView;
 
 /**
  * 预加载引擎：持有线程池、任务表与缓存状态，<b>不持有任何页面状态</b>。
@@ -44,7 +45,7 @@ import top.jessi.videoplayer.cache.internal.Logger;
  * 典型用法（列表场景）：
  * <pre><code>
  * PreloadManager engine = PreloadManager.getInstance(context);
- * PreloadSession session = engine.createSession(this);   // 绑定页面生命周期
+ * PreloadSession session = engine.createSession(this, videoView); // 自动监听缓冲与页面生命周期
  * session.setUrls(urls);                                 // 数据加载后调用一次
  * session.setCurrentIndex(position);                     // 列表滚动时调用
  * String playUrl = engine.getPlayUrl(url);                // 点击播放时调用
@@ -218,21 +219,12 @@ public class PreloadManager {
     private volatile boolean mShutdown;
 
     /**
-     * 卡顿暂停的防抖间隔：弱网下缓冲/恢复可能反复交替，只取消一次，
-     * 避免"取消 → 重提交 → 再取消"的抖动把带宽白白耗在重建连接上。
-     */
-    private static final long BUFFERING_DEBOUNCE_MS = 1000L;
-
-    /**
      * 播放器是否正在缓冲。为 {@code true} 时暂停远端项目预加载，保留当前播放视频的任务。
      */
     private volatile boolean mPlaybackBuffering;
+    /** Manual status retained for callers that do not bind a player to a session. */
+    private boolean mManualPlaybackBuffering;
     private volatile String mCurrentPlaybackUrl;
-
-    /**
-     * 上一次因卡顿取消任务的时间，用于防抖
-     */
-    private long mLastPauseAt;
 
     private PreloadManager(Context context) {
         mHttpProxyCacheServer = HttpProxyCacheServer.getInstance(context);
@@ -438,6 +430,22 @@ public class PreloadManager {
      * <p>页面销毁时会自动释放，无需手动调用。
      */
     public PreloadSession createSession(LifecycleOwner owner) {
+        return createSessionInternal(owner, null);
+    }
+
+    /**
+     * Creates a lifecycle-bound session that observes the player's buffering state.
+     * Must be called on the main thread. The observer is removed when the session closes.
+     */
+    public PreloadSession createSession(LifecycleOwner owner, BaseVideoView<?> player) {
+        if (player == null) throw new IllegalArgumentException("player must not be null");
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            throw new IllegalStateException("A player-bound session must be created on the main thread");
+        }
+        return createSessionInternal(owner, player);
+    }
+
+    private PreloadSession createSessionInternal(LifecycleOwner owner, BaseVideoView<?> player) {
         if (owner == null) {
             throw new IllegalArgumentException("owner must not be null");
         }
@@ -446,9 +454,15 @@ public class PreloadManager {
             throw new IllegalStateException("Cannot create preload session for a destroyed owner");
         }
         PreloadSession session = new PreloadSession(this, owner);
+        if (player != null) session.bindPlayer(player);
         synchronized (mTaskLock) {
+            if (mShutdown) {
+                session.close();
+                throw new IllegalStateException("PreloadManager is shut down");
+            }
             mSessions.add(session);
             mComputeGeneration.incrementAndGet();
+            updatePlaybackBufferingLocked();
         }
         scheduleCompute();
         return session;
@@ -459,6 +473,7 @@ public class PreloadManager {
             mSessions.remove(session);
             mComputeGeneration.incrementAndGet();
             cancelTasksOutsideActiveSessionsLocked();
+            updatePlaybackBufferingLocked();
         }
         scheduleCompute();
     }
@@ -519,10 +534,7 @@ public class PreloadManager {
             List<Map.Entry<String, Integer>> sorted = new ArrayList<>(desired.entrySet());
             Collections.sort(sorted, (a, b) -> {
                 // 距离为 0（当前项）绝对优先，确保当前项永远第一个执行
-                if (a.getValue() == 0) return -1;
-                if (b.getValue() == 0) return 1;
-
-                int cmp = a.getValue() - b.getValue();
+                int cmp = Integer.compare(a.getValue(), b.getValue());
                 // 距离相同时按 url 固定顺序，保证多次重算结果稳定，便于对比日志
                 return cmp != 0 ? cmp : a.getKey().compareTo(b.getKey());
             });
@@ -567,11 +579,12 @@ public class PreloadManager {
         String url = entry.getKey();
         if (isPreloaded(url) || mInFlight.contains(url) || PreloadTask.isBlackListed(url)) return;
         mHttpProxyCacheServer.resumePreloadUrl(url);
-        PreloadTask task = mTasks.get(url);
-        if (task == null || task.isCanceled()) {
-            task = newTask(url);
-            mTasks.put(url, task);
-        }
+        // A completed head task may still own a queued tail job. Do not reset and reuse it:
+        // the previous job must retain its own cancellation token and task identity.
+        PreloadTask previousTask = mTasks.get(url);
+        if (previousTask != null) previousTask.cancel();
+        PreloadTask task = newTask(url);
+        mTasks.put(url, task);
         Integer position = mPositions.get(url);
         task.mPosition = position != null ? position : -1;
         task.mTailExecutor = entry.getValue() <= 1 ? mPriorityTailExecutor : mTailExecutor;
@@ -591,34 +604,33 @@ public class PreloadManager {
         task.mPreloadLength = mPreloadLength;
         task.mTailExecutor = mTailExecutor;
         task.mListener = (u, preloaded, bytes, costMs) -> {
-            PreloadListener listener = mPreloadListener;
-            boolean isCurrentTask = mTasks.get(u) == currentTask;
-            boolean releasePriorityBarrier = isCurrentTask && u.equals(mPriorityBarrierUrl);
-            if (preloaded) {
-                mPreloadedUrls.add(u);
-                if (listener != null) {
-                    listener.onPreloadDone(u, currentTask.mPosition, bytes, costMs);
-                }
-            } else {
-                // 未读满，允许下次重新磁盘检查（缓存可能已被播放器写满）
-                mCheckedUrls.remove(u);
-                // 被取消（滑出窗口 / 卡顿暂停）不算失败，但值得统计浪费了多少字节
-                if (listener != null && task.isCanceled()) {
-                    listener.onPreloadCancel(u, currentTask.mPosition, bytes);
+            PreloadListener listener;
+            boolean canceled;
+            boolean reportDone = false;
+            boolean shouldCompute = false;
+            synchronized (mTaskLock) {
+                listener = mPreloadListener;
+                canceled = currentTask.isCanceled();
+                if (mTasks.get(u) == currentTask) {
+                    if (preloaded && !canceled) {
+                        mPreloadedUrls.add(u);
+                        reportDone = true;
+                    } else {
+                        mCheckedUrls.remove(u);
+                    }
+                    mInFlight.remove(u);
+                    boolean releasePriorityBarrier = u.equals(mPriorityBarrierUrl);
+                    if (releasePriorityBarrier) mPriorityBarrierUrl = null;
+                    shouldCompute = mRetryAfterCapacity.compareAndSet(true, false)
+                            || releasePriorityBarrier;
                 }
             }
-            // 仅当该任务仍是当前任务时才清理在飞标记。
-            // 否则旧任务（已出窗并被替换）的回调会误清新任务的标记，
-            // 导致同一 url 被重复提交、并发下载。
-            if (isCurrentTask) {
-                mInFlight.remove(u);
-                if (releasePriorityBarrier) {
-                    mPriorityBarrierUrl = null;
-                }
-                if (mRetryAfterCapacity.compareAndSet(true, false)) {
-                    scheduleCompute();
-                } else if (releasePriorityBarrier) {
-                    scheduleCompute();
+            if (shouldCompute) scheduleCompute();
+            if (listener != null) {
+                if (reportDone) {
+                    listener.onPreloadDone(u, currentTask.mPosition, bytes, costMs);
+                } else if (canceled) {
+                    listener.onPreloadCancel(u, currentTask.mPosition, bytes);
                 }
             }
         };
@@ -629,29 +641,44 @@ public class PreloadManager {
      * 通知引擎当前视频是否正在缓冲。
      * <p>缓冲时暂停远端视频的预加载，把带宽让给当前视频；当前视频自己的缓存任务保留，
      * 这样尚未完成的 moov Range 不会在起播期间被取消。可在任意线程调用。
-     * <p>页面侧在播放器的状态回调里调用即可，无需改动播放器：
-     * <pre><code>
-     * videoView.addOnStateChangeListener(new BaseVideoView.SimpleOnStateChangeListener() {
-     *     &#64;Override public void onPlayStateChanged(PlayState playState) {
-     *         preloadManager.setPlaybackBuffering(
-     *                 playState.getState() == BaseVideoView.STATE_BUFFERING);
-     *     }
-     * });
-     * </code></pre>
+     * <p>绑定播放器的会话自动更新缓冲状态；该方法保留给未绑定播放器的调用方。
+     * 手动状态和活跃会话状态独立汇总，调用方应在不再缓冲时传入 false。
      *
      * @param buffering {@code true} 表示正在缓冲，应暂停预加载
      */
     public void setPlaybackBuffering(boolean buffering) {
-        if (mPlaybackBuffering == buffering) return;
-        mPlaybackBuffering = buffering;
-        if (buffering) {
-            long now = SystemClock.elapsedRealtime();
-            if (now - mLastPauseAt >= BUFFERING_DEBOUNCE_MS) {
-                mLastPauseAt = now;
-                // 投递到调度线程执行，避免在页面状态回调中遍历并取消全部任务。
-                scheduleCancelSpeculative();
+        synchronized (mTaskLock) {
+            mManualPlaybackBuffering = buffering;
+            updatePlaybackBufferingLocked();
+        }
+    }
+
+    void onSessionBufferingChanged() {
+        if (mShutdown) return;
+        try {
+            mScheduler.execute(() -> {
+                synchronized (mTaskLock) {
+                    if (!mShutdown) updatePlaybackBufferingLocked();
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            // The engine may shut down while a lifecycle or player callback is being delivered.
+        }
+    }
+
+    private void updatePlaybackBufferingLocked() {
+        boolean buffering = mManualPlaybackBuffering;
+        if (!buffering) {
+            for (PreloadSession session : mSessions) {
+                if (session.isActiveAndBuffering()) {
+                    buffering = true;
+                    break;
+                }
             }
         }
+        if (mPlaybackBuffering == buffering) return;
+        mPlaybackBuffering = buffering;
+        if (buffering) scheduleCancelSpeculative();
         scheduleCompute();
     }
 
@@ -672,6 +699,7 @@ public class PreloadManager {
 
     private void cancelSpeculativeTasks() {
         synchronized (mTaskLock) {
+            if (!mPlaybackBuffering || mShutdown) return;
             Set<String> desired = new HashSet<>();
             for (PreloadSession session : mSessions) {
                 String currentUrl = session.getCurrentUrl();
@@ -707,19 +735,35 @@ public class PreloadManager {
 
     /**
      * 判断该播放地址是否已经预加载。
-     * <p>优先查内存记录；未命中且未做过磁盘检查时才访问磁盘。
+     * <p>会检查磁盘文件以发现 LRU、系统清理或播放产生的完整缓存，建议在后台线程调用。
      */
     public boolean isPreloaded(String rawUrl) {
         if (rawUrl == null || rawUrl.isEmpty()) return false;
-        if (mPreloadedUrls.contains(rawUrl)) return true;
-        if (mCheckedUrls.contains(rawUrl)) return false;
-        if (cacheState(rawUrl) == CACHE_STATE_COMPLETE) {
-            mPreloadedUrls.add(rawUrl);
-            return true;
+        synchronized (mTaskLock) {
+            if (mPreloadedUrls.contains(rawUrl)) {
+                if (mHttpProxyCacheServer.getCacheFile(rawUrl).exists()
+                        || mHttpProxyCacheServer.getTempCacheFile(rawUrl).exists()) {
+                    return true;
+                }
+                // LRU or the OS may remove cache files without going through this manager.
+                mPreloadedUrls.remove(rawUrl);
+                mCheckedUrls.remove(rawUrl);
+            }
+            if (mCheckedUrls.contains(rawUrl)) {
+                if (mHttpProxyCacheServer.isCached(rawUrl)) {
+                    mPreloadedUrls.add(rawUrl);
+                    mCheckedUrls.remove(rawUrl);
+                    return true;
+                }
+                return false;
+            }
+            if (cacheState(rawUrl) == CACHE_STATE_COMPLETE) {
+                mPreloadedUrls.add(rawUrl);
+                return true;
+            }
+            mCheckedUrls.add(rawUrl);
+            return false;
         }
-        // 只有"查过盘但没缓存"才值得记住，避免每次窗口重算都重复查盘
-        mCheckedUrls.add(rawUrl);
-        return false;
     }
 
     /**
@@ -765,8 +809,10 @@ public class PreloadManager {
                 mInFlight.remove(rawUrl);
                 mPositions.remove(rawUrl);
             }
+            boolean deleted = mHttpProxyCacheServer.clearCacheFile(rawUrl);
+            mComputeGeneration.incrementAndGet();
+            return deleted;
         }
-        return mHttpProxyCacheServer.clearCacheFile(rawUrl);
     }
 
     /**
@@ -778,10 +824,13 @@ public class PreloadManager {
      * @return 是否全部删除成功
      */
     public boolean clearAllCache() {
-        cancelAllTasks();
-        boolean deleted = mHttpProxyCacheServer.clearAllCache();
-        clearPreloadState();
-        return deleted;
+        synchronized (mTaskLock) {
+            cancelAllTasks();
+            boolean deleted = mHttpProxyCacheServer.clearAllCache();
+            clearPreloadState();
+            mComputeGeneration.incrementAndGet();
+            return deleted;
+        }
     }
 
     /**
@@ -989,6 +1038,7 @@ public class PreloadManager {
      */
     public void shutdown() {
         mShutdown = true;
+        List<PreloadSession> sessions;
         synchronized (mTaskLock) {
             for (PreloadTask task : mTasks.values()) {
                 task.cancel();
@@ -996,12 +1046,16 @@ public class PreloadManager {
             mTasks.clear();
             mInFlight.clear();
             mPositions.clear();
+            sessions = new ArrayList<>(mSessions);
             mSessions.clear();
+            mManualPlaybackBuffering = false;
+            mPlaybackBuffering = false;
             mPreloadedUrls.clear();
             mCheckedUrls.clear();
             // 业务方可能传入持有 Activity 的匿名内部类，不清掉会泄漏
             mPreloadListener = null;
         }
+        for (PreloadSession session : sessions) session.close();
         mWorkerPool.shutdownNow();
         mScheduler.shutdownNow();
         mPriorityTailExecutor.shutdownNow();
