@@ -31,6 +31,8 @@ public final class HttpProxyCacheServerClients {
     private final String url;
     private volatile HttpProxyCache proxyCache;
     private boolean shutdown;
+    /** Server-side references acquired before leaving the admission lock. */
+    private int reservations;
     private final List<CacheListener> listeners = new CopyOnWriteArrayList<>();
     private final CacheListener uiCacheListener;
     private final Config config;
@@ -105,6 +107,20 @@ public final class HttpProxyCacheServerClients {
 
     public int getClientsCount() {
         return clientsCount.get();
+    }
+
+    public synchronized void reserve() {
+        reservations++;
+    }
+
+    public synchronized boolean releaseReservationAndIsIdle() {
+        if (reservations <= 0) throw new IllegalStateException("Unbalanced client reservation");
+        reservations--;
+        return isIdle();
+    }
+
+    public synchronized boolean isIdle() {
+        return reservations == 0 && clientsCount.get() == 0 && listeners.isEmpty();
     }
 
     /**

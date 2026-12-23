@@ -46,8 +46,12 @@ public class Config {
         this.tolerateOutOfRangeRange = tolerateOutOfRangeRange;
     }
 
-    File generateCacheFile(String url) {
+    public File generateCacheFile(String url) {
         String name = fileNameGenerator.generate(url);
+        if (name == null || name.isEmpty() || ".".equals(name) || "..".equals(name)
+                || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) {
+            throw new IllegalArgumentException("Cache file name must be a single file name");
+        }
         return new File(cacheRoot, name);
     }
 

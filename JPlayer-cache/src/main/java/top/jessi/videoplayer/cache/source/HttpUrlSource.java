@@ -62,6 +62,7 @@ public class HttpUrlSource implements Source {
     private volatile SourceInfo sourceInfo;
     private volatile boolean contentInfoFetched;
     private volatile boolean canceled;
+    private final Object metadataLock = new Object();
     private volatile HttpURLConnection connection;
     private InputStream inputStream;
     private boolean fullResponse;
@@ -157,7 +158,7 @@ public class HttpUrlSource implements Source {
             }
             this.sourceInfo = new SourceInfo(sourceInfo.url, length, mime);
             this.contentInfoFetched = true;
-            this.sourceInfoStorage.put(sourceInfo.url, sourceInfo);
+            persistSourceInfo();
         } catch (IOException e) {
             throw new ProxyCacheException("Error opening connection for " + sourceInfo.url + " with offset " + offset, e);
         }
@@ -283,7 +284,9 @@ public class HttpUrlSource implements Source {
 
     @Override
     public void cancel() {
-        canceled = true;
+        synchronized (metadataLock) {
+            canceled = true;
+        }
         HttpURLConnection activeConnection = connection;
         if (activeConnection != null) {
             // Do not close inputStream here: Android's HttpURLConnection stream close is not
@@ -317,7 +320,7 @@ public class HttpUrlSource implements Source {
             String mime = urlConnection.getContentType();
             inputStream = urlConnection.getInputStream();
             this.sourceInfo = new SourceInfo(sourceInfo.url, length, mime);
-            this.sourceInfoStorage.put(sourceInfo.url, sourceInfo);
+            persistSourceInfo();
             Logger.debug("Source info fetched: " + sourceInfo);
         } catch (IOException e) {
             Logger.error("Error fetching info from " + sourceInfo.url);
@@ -329,17 +332,29 @@ public class HttpUrlSource implements Source {
         }
     }
 
+    private void persistSourceInfo() {
+        synchronized (metadataLock) {
+            if (!canceled) sourceInfoStorage.put(sourceInfo.url, sourceInfo);
+        }
+    }
+
     private HttpURLConnection openConnection(long offset, long timeout, long readTimeout) throws IOException, ProxyCacheException {
         HttpURLConnection connection;
         boolean redirected;
         int redirectCount = 0;
         String url = this.sourceInfo.url;
+        URL originalUrl = new URL(url);
+        boolean crossedOrigin = false;
         do {
             if (canceled) {
                 throw new ProxyCacheException("Source opening was canceled for " + sourceInfo.url);
             }
             Logger.debug("Open connection " + (offset > 0 ? " with offset " + offset : "") + " to " + url);
-            connection = (HttpURLConnection) new URL(url).openConnection();
+            URL currentUrl = new URL(url);
+            if (!isHttpUrl(currentUrl)) {
+                throw new ProxyCacheException("Unsupported redirect protocol");
+            }
+            connection = (HttpURLConnection) currentUrl.openConnection();
             this.connection = connection;
             // cancel() may run before this connection is published to the other thread.
             if (canceled) {
@@ -350,7 +365,7 @@ public class HttpUrlSource implements Source {
             // 避免自动重定向丢弃 Range 头导致缓存数据错位。
             connection.setInstanceFollowRedirects(false);
             applyHttpsConfiguration(connection);
-            injectCustomHeaders(connection, url);
+            injectCustomHeaders(connection, url, crossedOrigin);
             if (offset > 0) {
                 connection.setRequestProperty("Range", "bytes=" + offset + "-");
             }
@@ -368,10 +383,24 @@ public class HttpUrlSource implements Source {
             if (redirected) {
                 String location = connection.getHeaderField("Location");
                 if (location == null) {
+                    connection.disconnect();
                     throw new ProxyCacheException("Redirect without Location header for " + sourceInfo.url);
                 }
                 // 兼容相对路径（如 /v2/video.mp4）：自动跟随时由框架解析，手动处理需自行解析
-                url = new URL(connection.getURL(), location).toString();
+                URL target;
+                try {
+                    target = new URL(connection.getURL(), location);
+                } catch (IOException e) {
+                    connection.disconnect();
+                    throw e;
+                }
+                if (!isHttpUrl(target) || ("https".equalsIgnoreCase(currentUrl.getProtocol())
+                        && !"https".equalsIgnoreCase(target.getProtocol()))) {
+                    connection.disconnect();
+                    throw new ProxyCacheException("Unsafe redirect protocol");
+                }
+                crossedOrigin |= !sameOrigin(originalUrl, target);
+                url = target.toString();
                 redirectCount++;
                 connection.disconnect();
             }
@@ -409,7 +438,25 @@ public class HttpUrlSource implements Source {
         }
     }
 
-    private void injectCustomHeaders(HttpURLConnection connection, String url) {
+    private static boolean isHttpUrl(URL url) {
+        return "http".equalsIgnoreCase(url.getProtocol())
+                || "https".equalsIgnoreCase(url.getProtocol());
+    }
+
+    private static boolean sameOrigin(URL first, URL second) {
+        return first.getProtocol().equalsIgnoreCase(second.getProtocol())
+                && first.getHost().equalsIgnoreCase(second.getHost())
+                && effectivePort(first) == effectivePort(second);
+    }
+
+    private static int effectivePort(URL url) {
+        return url.getPort() >= 0 ? url.getPort() : url.getDefaultPort();
+    }
+
+    private void injectCustomHeaders(HttpURLConnection connection, String url, boolean crossedOrigin) {
+        // HeaderInjector can supply arbitrary credential headers (for example X-API-Key).
+        // Do not forward any of them after a cross-origin redirect.
+        if (crossedOrigin) return;
         Map<String, String> extraHeaders = headerInjector.addHeaders(url);
         for (Map.Entry<String, String> header : extraHeaders.entrySet()) {
             connection.setRequestProperty(header.getKey(), header.getValue());

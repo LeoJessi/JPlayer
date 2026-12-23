@@ -140,7 +140,8 @@ class HttpProxyCache extends ProxyCache {
         long bytesRead = 0;
         int retries = 0;
         try {
-            if (canceled.get() || Thread.currentThread().isInterrupted()) {
+            if (mCanceled || canceled.get() || Thread.currentThread().isInterrupted()) {
+                rangeSource.cancel();
                 return 0;
             }
             rangeSource.open(offset);

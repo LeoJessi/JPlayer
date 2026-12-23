@@ -61,7 +61,13 @@ public final class StorageUtils {
      * delete directory
      */
     public static boolean deleteFiles(File root) {
+        if (!root.exists()) {
+            return true;
+        }
         File[] files = root.listFiles();
+        if (files == null) {
+            return false;
+        }
         if (files != null) {
             for (File f : files) {
                 if (!f.isDirectory() && f.exists()) { // 判断是否存在

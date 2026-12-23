@@ -27,6 +27,8 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.Iterator;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
@@ -93,6 +95,8 @@ public class HttpProxyCacheServer {
     private final Map<String, Long> mRequestSequenceFloor = new HashMap<>();
     private long mAcceptedRequestSequence;
     private long mGlobalRequestSequenceFloor;
+    /** Accepted sockets which can still be waiting for admission. */
+    private final TreeSet<Long> mPendingRequestSequences = new TreeSet<>();
     private final ServerSocket serverSocket;
     private final int port;
     private final Thread waitConnectionThread;
@@ -191,10 +195,10 @@ public class HttpProxyCacheServer {
     public void unregisterCacheListener(CacheListener cacheListener, String url) {
         checkAllNotNull(cacheListener, url);
         synchronized (clientsLock) {
-            try {
-                getClients(url).unregisterCacheListener(cacheListener);
-            } catch (ProxyCacheException e) {
-                Logger.warn("Error registering cache listener");
+            HttpProxyCacheServerClients clients = clientsMap.get(url);
+            if (clients != null) {
+                clients.unregisterCacheListener(cacheListener);
+                removeIdleClientsLocked(url, clients);
             }
         }
     }
@@ -202,8 +206,9 @@ public class HttpProxyCacheServer {
     public void unregisterCacheListener(CacheListener cacheListener) {
         checkNotNull(cacheListener);
         synchronized (clientsLock) {
-            for (HttpProxyCacheServerClients clients : clientsMap.values()) {
-                clients.unregisterCacheListener(cacheListener);
+            for (Map.Entry<String, HttpProxyCacheServerClients> entry : clientsMap.entrySet()) {
+                entry.getValue().unregisterCacheListener(cacheListener);
+                removeIdleClientsLocked(entry.getKey(), entry.getValue());
             }
         }
     }
@@ -242,7 +247,9 @@ public class HttpProxyCacheServer {
                 // 关闭尚未开始处理的 accepted socket，避免 shutdownNow 丢弃任务时泄漏 socket。
                 for (Runnable pending : socketProcessor.shutdownNow()) {
                     if (pending instanceof SocketProcessorRunnable) {
-                        releaseSocket(((SocketProcessorRunnable) pending).socket);
+                        SocketProcessorRunnable task = (SocketProcessorRunnable) pending;
+                        finishPendingRequest(task.requestSequence);
+                        releaseSocket(task.socket);
                     }
                 }
                 config.diskUsage.shutdown();
@@ -260,15 +267,12 @@ public class HttpProxyCacheServer {
     }
 
     public File getCacheFile(String url) {
-        File cacheDir = config.cacheRoot;
-        String fileName = config.fileNameGenerator.generate(url);
-        return new File(cacheDir, fileName);
+        return config.generateCacheFile(url);
     }
 
     public File getTempCacheFile(String url) {
-        File cacheDir = config.cacheRoot;
-        String fileName = config.fileNameGenerator.generate(url) + ".download";
-        return new File(cacheDir, fileName);
+        File file = getCacheFile(url);
+        return new File(file.getParentFile(), file.getName() + ".download");
     }
 
     public File getCacheRoot() {
@@ -301,8 +305,13 @@ public class HttpProxyCacheServer {
                 return 0;
             }
             clients = getClients(url);
+            clients.reserve();
         }
-        return clients.preloadRange(offset, maxBytes, canceled, listener);
+        try {
+            return clients.preloadRange(offset, maxBytes, canceled, listener);
+        } finally {
+            releaseClients(url, clients);
+        }
     }
 
     /** Re-opens a URL for a new speculative preload task. */
@@ -315,6 +324,7 @@ public class HttpProxyCacheServer {
         synchronized (clientsLock) {
             if (mBlockedRequestUrls.remove(url)) {
                 mRequestSequenceFloor.put(url, mAcceptedRequestSequence);
+                pruneRequestFloorsLocked();
             }
         }
     }
@@ -349,6 +359,7 @@ public class HttpProxyCacheServer {
                     clients.shutdown();
                 }
             }
+            pruneRequestFloorsLocked();
         }
     }
 
@@ -392,11 +403,14 @@ public class HttpProxyCacheServer {
     public boolean clearAllCache() {
         synchronized (clientsLock) {
             mGlobalRequestSequenceFloor = mAcceptedRequestSequence;
+            mRequestSequenceFloor.clear();
             for (HttpProxyCacheServerClients clients : clientsMap.values()) {
                 clients.shutdown();
             }
             clientsMap.clear();
-            return StorageUtils.deleteFiles(config.cacheRoot);
+            boolean deleted = StorageUtils.deleteFiles(config.cacheRoot);
+            config.sourceInfoStorage.clear();
+            return deleted;
         }
     }
 
@@ -415,7 +429,9 @@ public class HttpProxyCacheServer {
     }
 
     private boolean clearCacheFileLocked(String url) {
+        checkNotNull(url);
         mRequestSequenceFloor.put(url, mAcceptedRequestSequence);
+        pruneRequestFloorsLocked();
         HttpProxyCacheServerClients clients = clientsMap.remove(url);
         if (clients != null) clients.shutdown();
         File tempFile = getTempCacheFile(url);
@@ -431,6 +447,7 @@ public class HttpProxyCacheServer {
         boolean deletedCacheBackup = StorageUtils.deleteFile(cacheMetaFile.getAbsolutePath() + ".bak");
         boolean deletedTempPending = StorageUtils.deleteFile(tempMetaFile.getAbsolutePath() + ".new");
         boolean deletedCachePending = StorageUtils.deleteFile(cacheMetaFile.getAbsolutePath() + ".new");
+        config.sourceInfoStorage.remove(url);
         return deletedTemp && deletedCache && deletedTempMeta && deletedCacheMeta
                 && deletedTempBackup && deletedCacheBackup && deletedTempPending && deletedCachePending;
     }
@@ -481,10 +498,12 @@ public class HttpProxyCacheServer {
                 long requestSequence;
                 synchronized (clientsLock) {
                     requestSequence = ++mAcceptedRequestSequence;
+                    mPendingRequestSequences.add(requestSequence);
                 }
                 try {
                     socketProcessor.execute(new SocketProcessorRunnable(socket, requestSequence));
                 } catch (RejectedExecutionException e) {
+                    finishPendingRequest(requestSequence);
                     releaseSocket(socket);
                     if (mShutdown) {
                         break;
@@ -531,14 +550,22 @@ public class HttpProxyCacheServer {
                 }
                 if (!pinger.isPingRequest(url)) {
                     clients = getClients(url);
+                    clients.reserve();
                 }
+                // The sequence floor is only needed until admission is decided.
+                finishPendingRequest(requestSequence);
             }
-            Logger.debug("Request to cache proxy:" + request);
+            Logger.debug("Request to cache proxy: partial=" + request.partial
+                    + " offset=" + request.rangeOffset);
             if (pinger.isPingRequest(url)) {
                 pinger.responseToPing(socket);
             } else {
                 if (clients == null) return;
-                clients.processRequest(request, socket);
+                try {
+                    clients.processRequest(request, socket);
+                } finally {
+                    releaseClients(url, clients);
+                }
             }
         } catch (SocketException e) {
             // There is no way to determine that client closed connection http://stackoverflow.com/a/10241044/999458
@@ -547,6 +574,7 @@ public class HttpProxyCacheServer {
         } catch (ProxyCacheException | IOException e) {
             onError(new ProxyCacheException("Error processing request", e));
         } finally {
+            finishPendingRequest(requestSequence);
             releaseSocket(socket);
             Logger.debug("Opened connections: " + getClientsCount());
         }
@@ -557,6 +585,32 @@ public class HttpProxyCacheServer {
         if (mBlockedRequestUrls.contains(url)) return false;
         Long minimumSequence = mRequestSequenceFloor.get(url);
         return minimumSequence == null || requestSequence > minimumSequence;
+    }
+
+    private void finishPendingRequest(long sequence) {
+        synchronized (clientsLock) {
+            mPendingRequestSequences.remove(sequence);
+            pruneRequestFloorsLocked();
+        }
+    }
+
+    private void pruneRequestFloorsLocked() {
+        long oldest = mPendingRequestSequences.isEmpty()
+                ? Long.MAX_VALUE : mPendingRequestSequences.first();
+        Iterator<Map.Entry<String, Long>> iterator = mRequestSequenceFloor.entrySet().iterator();
+        while (iterator.hasNext()) {
+            if (iterator.next().getValue() < oldest) iterator.remove();
+        }
+    }
+
+    private void releaseClients(String url, HttpProxyCacheServerClients clients) {
+        synchronized (clientsLock) {
+            if (clients.releaseReservationAndIsIdle()) removeIdleClientsLocked(url, clients);
+        }
+    }
+
+    private void removeIdleClientsLocked(String url, HttpProxyCacheServerClients clients) {
+        if (clients.isIdle() && clientsMap.get(url) == clients) clientsMap.remove(url);
     }
 
     private HttpProxyCacheServerClients getClients(String url) throws ProxyCacheException {
@@ -694,13 +748,14 @@ public class HttpProxyCacheServer {
          * '/Android/data/[app_package_name]/cache/video-cache/' if card is mounted and app has appropriate permission
          * or 'video-cache' subdirectory in default application's cache directory otherwise.
          * </p>
-         * <b>Note</b> directory must be used <b>only</b> for AndroidVideoCache files.
+         * Cache files are stored in a dedicated {@code video-cache} child directory. Existing
+         * files directly in the supplied directory are not moved or deleted.
          *
-         * @param file a cache directory, can't be null.
+         * @param file parent directory for the dedicated cache directory, can't be null.
          * @return a builder.
          */
         public Builder cacheDirectory(File file) {
-            this.cacheRoot = checkNotNull(file);
+            this.cacheRoot = new File(checkNotNull(file), "video-cache");
             return this;
         }
 

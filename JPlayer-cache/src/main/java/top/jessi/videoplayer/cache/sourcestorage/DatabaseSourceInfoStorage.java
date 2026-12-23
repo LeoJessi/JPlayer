@@ -71,6 +71,17 @@ class DatabaseSourceInfoStorage extends SQLiteOpenHelper implements SourceInfoSt
     }
 
     @Override
+    public void remove(String url) {
+        checkNotNull(url);
+        getWritableDatabase().delete(TABLE, COLUMN_URL + "=?", new String[]{url});
+    }
+
+    @Override
+    public void clear() {
+        getWritableDatabase().delete(TABLE, null, null);
+    }
+
+    @Override
     public void release() {
         close();
     }

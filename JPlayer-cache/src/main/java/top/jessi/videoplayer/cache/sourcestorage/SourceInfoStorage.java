@@ -11,5 +11,11 @@ public interface SourceInfoStorage {
 
     void put(String url, SourceInfo sourceInfo);
 
+    /** Remove metadata when the corresponding cache is explicitly cleared. */
+    default void remove(String url) { }
+
+    /** Remove all metadata when the cache is explicitly cleared. */
+    default void clear() { }
+
     void release();
 }

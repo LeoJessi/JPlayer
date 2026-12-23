@@ -25,7 +25,7 @@ class Files {
             }
         } else {
             boolean isCreated = directory.mkdirs();
-            if (!isCreated) {
+            if (!isCreated && !directory.isDirectory()) {
                 throw new IOException(String.format("Directory %s can't be created", directory.getAbsolutePath()));
             }
         }
@@ -66,7 +66,7 @@ class Files {
     static void modify(File file) throws IOException {
         long size = file.length();
         if (size == 0) {
-            recreateZeroSizeFile(file);
+            // Recreating an open file would detach active writers from its path.
             return;
         }
 
@@ -76,12 +76,6 @@ class Files {
         accessFile.seek(size - 1);
         accessFile.write(lastByte);
         accessFile.close();
-    }
-
-    private static void recreateZeroSizeFile(File file) throws IOException {
-        if (!file.delete() || !file.createNewFile()) {
-            throw new IOException("Error recreate zero-size file " + file);
-        }
     }
 
     private static final class LastModifiedComparator implements Comparator<File> {
