@@ -231,7 +231,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         if (mSourcePath != null && !mSourcePath.equals(path)) {
             MediaInfoHelper.cancelPreloadMediaInfo(this);
         }
-        headers = JPlayer.resolveHeaders(headers);
+        headers = JPlayer.resolveHeaders(headers, "ijk");
         this.mSourcePath = path; // 保存原始路径供 getTrackInfo 使用
         try {
             Uri uri = Uri.parse(path);

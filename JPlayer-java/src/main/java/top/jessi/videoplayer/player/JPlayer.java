@@ -81,13 +81,25 @@ public class JPlayer {
 
     /** 返回独立的请求头副本，非空单媒体 User-Agent 优先于全局默认值。 */
     public static Map<String, String> resolveHeaders(Map<String, String> headers) {
+        return resolveHeaders(headers, null);
+    }
+
+    /** 仅在使用全局 User-Agent 时，根据配置追加当前内核名称。 */
+    public static Map<String, String> resolveHeaders(Map<String, String> headers, String playerName) {
         Map<String, String> result = headers == null ? new HashMap<>() : new HashMap<>(headers);
         String userAgent = getHeaderValue(result, "User-Agent");
         Iterator<String> iterator = result.keySet().iterator();
         while (iterator.hasNext()) {
             if ("User-Agent".equalsIgnoreCase(iterator.next())) iterator.remove();
         }
-        if (userAgent == null) userAgent = getConfig().mUserAgent;
+        if (userAgent == null) {
+            JPlayerConfig config = getConfig();
+            userAgent = config.mUserAgent;
+            if (userAgent != null && config.mAppendPlayerNameToUserAgent
+                    && playerName != null && !playerName.isEmpty()) {
+                userAgent += "-" + playerName;
+            }
+        }
         if (userAgent != null) result.put("User-Agent", userAgent);
         return result;
     }

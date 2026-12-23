@@ -25,8 +25,9 @@ public class MyApplication extends MultiDexApplication {
         //播放器配置，注意：此为全局配置，按需开启
         JPlayer.setConfig(JPlayerConfig.newBuilder()
                 .setLogEnabled(BuildConfig.DEBUG) //调试的时候请打开日志，方便排错
-                // 播放请求的全局默认 User-Agent，按需设置；单个视频可通过 headers 覆盖
+                // 播放请求的全局默认 User-Agent，第二个参数为 true 时追加内核标识
 //                .setUserAgent("MyPlayer/1.0")
+//                .setUserAgent("MyPlayer/1.0", true)
                 /** 软解，支持格式较多，可通过自编译so扩展格式，结合 {@link top.jessi.player.widget.videoview.IjkVideoView} 使用更佳 */
 //                .setPlayerFactory(IjkPlayerFactory.create())
 //                .setPlayerFactory(AndroidMediaPlayerFactory.create()) //不推荐使用，兼容性较差

@@ -104,7 +104,7 @@ public final class ExoMediaSourceHelper {
 
     public MediaSource getMediaSource(String uri, Map<String, String> headers, boolean isCache, int errorCode) {
         Uri contentUri = Uri.parse(uri);
-        Map<String, String> requestHeaders = JPlayer.resolveHeaders(headers);
+        Map<String, String> requestHeaders = JPlayer.resolveHeaders(headers, "exo");
 
         // 对于 rtsp 等特殊协议，使用 DefaultMediaSourceFactory 自动处理
         if ("rtsp".equals(contentUri.getScheme())) {

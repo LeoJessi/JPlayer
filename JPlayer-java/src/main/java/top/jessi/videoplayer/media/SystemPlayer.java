@@ -62,7 +62,7 @@ public class SystemPlayer extends AbstractPlayer implements MediaPlayer.OnErrorL
     public void setDataSource(String path, Map<String, String> headers) {
         if (mMediaPlayer == null) return;
         try {
-            mMediaPlayer.setDataSource(mAppContext, Uri.parse(path), JPlayer.resolveHeaders(headers));
+            mMediaPlayer.setDataSource(mAppContext, Uri.parse(path), JPlayer.resolveHeaders(headers, "sys"));
         } catch (Exception e) {
             notifyError(e);
         }

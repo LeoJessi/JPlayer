@@ -36,6 +36,8 @@ public class JPlayerConfig {
 
     @Nullable public final String mUserAgent;
 
+    public final boolean mAppendPlayerNameToUserAgent;
+
     private JPlayerConfig(Builder builder) {
         mIsEnableLog = builder.mIsEnableLog;
         mEnableOrientation = builder.mEnableOrientation;
@@ -57,6 +59,7 @@ public class JPlayerConfig {
         }
         mAdaptCutout = builder.mAdaptCutout;
         mUserAgent = builder.mUserAgent;
+        mAppendPlayerNameToUserAgent = builder.mAppendPlayerNameToUserAgent;
     }
 
 
@@ -72,6 +75,7 @@ public class JPlayerConfig {
         private RenderViewFactory mRenderViewFactory;
         private boolean mAdaptCutout = true;
         @Nullable private String mUserAgent;
+        private boolean mAppendPlayerNameToUserAgent;
 
         /**
          * 是否监听设备方向来切换全屏/半屏， 默认不开启
@@ -145,9 +149,19 @@ public class JPlayerConfig {
             return this;
         }
 
-        /** 设置播放请求的默认 User-Agent；单个视频的非空 User-Agent 优先。 */
+        /** 设置播放请求的默认 User-Agent，默认不追加内核标识。 */
         public Builder setUserAgent(@Nullable String userAgent) {
+            return setUserAgent(userAgent, false);
+        }
+
+        /**
+         * 设置播放请求的默认 User-Agent；单个视频的非空 User-Agent 优先。
+         *
+         * @param appendPlayerName 是否为全局 User-Agent 追加播放内核标识
+         */
+        public Builder setUserAgent(@Nullable String userAgent, boolean appendPlayerName) {
             mUserAgent = userAgent == null || userAgent.trim().isEmpty() ? null : userAgent.trim();
+            mAppendPlayerNameToUserAgent = appendPlayerName;
             return this;
         }
 

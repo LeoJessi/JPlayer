@@ -528,7 +528,7 @@ public class VlcPlayer extends AbstractPlayer implements MediaPlayer.EventListen
                 }
                 mediaOptions.put("User-Agent", vlcUserAgent);
             }
-            mediaOptions = JPlayer.resolveHeaders(mediaOptions);
+            mediaOptions = JPlayer.resolveHeaders(mediaOptions, "vlc");
             for (Map.Entry<String, String> entry : mediaOptions.entrySet()) {
                 String key = "User-Agent".equals(entry.getKey())
                         ? "http-user-agent" : entry.getKey();
