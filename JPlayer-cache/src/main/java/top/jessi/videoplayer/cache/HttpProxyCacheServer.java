@@ -16,6 +16,7 @@ import top.jessi.videoplayer.cache.sourcestorage.SourceInfoStorage;
 import top.jessi.videoplayer.cache.sourcestorage.SourceInfoStorageFactory;
 
 import java.io.File;
+import java.io.EOFException;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -23,10 +24,8 @@ import java.net.Socket;
 import java.net.SocketException;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeSet;
 import java.util.Iterator;
 import java.util.UUID;
@@ -54,6 +53,7 @@ import top.jessi.videoplayer.cache.internal.IgnoreHostProxySelector;
 import top.jessi.videoplayer.cache.internal.ProxyCacheUtils;
 import top.jessi.videoplayer.cache.internal.StorageUtils;
 import top.jessi.videoplayer.cache.internal.Logger;
+import top.jessi.videoplayer.cache.internal.BlockedUrlStore;
 
 /**
  * Simple lightweight proxy server with file caching support that handles HTTP requests.
@@ -91,7 +91,7 @@ public class HttpProxyCacheServer {
             TimeUnit.MILLISECONDS, new ArrayBlockingQueue<Runnable>(32));
     private final Map<String, HttpProxyCacheServerClients> clientsMap = new ConcurrentHashMap<>();
     /** URL request admission state, guarded by clientsLock. */
-    private final Set<String> mBlockedRequestUrls = new HashSet<>();
+    private final BlockedUrlStore mBlockedRequestUrls;
     private final Map<String, Long> mRequestSequenceFloor = new HashMap<>();
     private long mAcceptedRequestSequence;
     private long mGlobalRequestSequenceFloor;
@@ -127,6 +127,7 @@ public class HttpProxyCacheServer {
 
     private HttpProxyCacheServer(Config config) {
         this.config = checkNotNull(config);
+        this.mBlockedRequestUrls = new BlockedUrlStore(config.requestStateRoot);
         try {
             InetAddress inetAddress = InetAddress.getByName(PROXY_HOST);
             this.serverSocket = new ServerSocket(0, 8, inetAddress);
@@ -234,6 +235,10 @@ public class HttpProxyCacheServer {
 
             shutdownClients();
 
+            synchronized (clientsLock) {
+                mBlockedRequestUrls.close();
+            }
+
             config.sourceInfoStorage.release();
 
             waitConnectionThread.interrupt();
@@ -322,6 +327,7 @@ public class HttpProxyCacheServer {
     private void resumeRequestUrl(String url) {
         if (url == null || mShutdown) return;
         synchronized (clientsLock) {
+            if (mShutdown) return;
             if (mBlockedRequestUrls.remove(url)) {
                 mRequestSequenceFloor.put(url, mAcceptedRequestSequence);
                 pruneRequestFloorsLocked();
@@ -346,13 +352,17 @@ public class HttpProxyCacheServer {
         }
     }
 
-    /** Stops active proxy readers and rejects queued sockets for the supplied URLs only. */
+    /**
+     * Stops active proxy readers and rejects queued sockets for the supplied URLs only.
+     * Large cancellation histories use temporary disk storage and can perform synchronous I/O.
+     */
     public void cancelRequestsForUrls(Collection<String> urls) {
         if (urls == null || urls.isEmpty()) return;
         synchronized (clientsLock) {
+            if (mShutdown) return;
+            mBlockedRequestUrls.addAll(urls);
             for (String url : urls) {
                 if (url == null || url.isEmpty()) continue;
-                mBlockedRequestUrls.add(url);
                 mRequestSequenceFloor.put(url, mAcceptedRequestSequence);
                 HttpProxyCacheServerClients clients = clientsMap.remove(url);
                 if (clients != null) {
@@ -540,7 +550,11 @@ public class HttpProxyCacheServer {
             } else {
                 String prefix = proxyToken + "/";
                 if (!request.uri.startsWith(prefix)) return;
-                url = ProxyCacheUtils.decode(request.uri.substring(prefix.length()));
+                try {
+                    url = ProxyCacheUtils.decode(request.uri.substring(prefix.length()));
+                } catch (IllegalArgumentException e) {
+                    throw new IOException("Invalid encoded proxy URL", e);
+                }
             }
             HttpProxyCacheServerClients clients = null;
             synchronized (clientsLock) {
@@ -567,6 +581,8 @@ public class HttpProxyCacheServer {
                     releaseClients(url, clients);
                 }
             }
+        } catch (EOFException e) {
+            Logger.debug("Client closed socket before sending complete request headers.");
         } catch (SocketException e) {
             // There is no way to determine that client closed connection http://stackoverflow.com/a/10241044/999458
             // So just to prevent log flooding don't log stacktrace
@@ -581,6 +597,7 @@ public class HttpProxyCacheServer {
     }
 
     private boolean isRequestAllowedLocked(String url, long requestSequence) {
+        if (mShutdown) return false;
         if (requestSequence <= mGlobalRequestSequenceFloor) return false;
         if (mBlockedRequestUrls.contains(url)) return false;
         Long minimumSequence = mRequestSequenceFloor.get(url);
@@ -721,6 +738,7 @@ public class HttpProxyCacheServer {
         private static final int DEFAULT_SOCKET_TIMEOUT_MS = 8000;
 
         private File cacheRoot;
+        private final File requestStateRoot;
         private FileNameGenerator fileNameGenerator;
         private DiskUsage diskUsage;
         private SourceInfoStorage sourceInfoStorage;
@@ -734,6 +752,10 @@ public class HttpProxyCacheServer {
         private boolean tolerateOutOfRangeRange = false;
 
         public Builder(Context context) {
+            File internalCache = context.getCacheDir();
+            if (internalCache == null) internalCache = context.getFilesDir();
+            if (internalCache == null) internalCache = new File(context.getApplicationInfo().dataDir, "cache");
+            this.requestStateRoot = internalCache;
             this.sourceInfoStorage = SourceInfoStorageFactory.newSourceInfoStorage(context);
             this.cacheRoot = StorageUtils.getIndividualCacheDirectory(context);
             this.diskUsage = new TotalSizeLruDiskUsage(DEFAULT_MAX_SIZE);
@@ -957,7 +979,8 @@ public class HttpProxyCacheServer {
                 }
             };
             return new Config(cacheRoot, fileNameGenerator, diskUsage, sourceInfoStorage, upstreamHeaders,
-                    hostnameVerifier, trustAllCerts, sourceFactory, socketTimeoutMs, tolerateOutOfRangeRange);
+                    hostnameVerifier, trustAllCerts, sourceFactory, socketTimeoutMs, tolerateOutOfRangeRange,
+                    requestStateRoot);
         }
 
     }

@@ -1,6 +1,7 @@
 package top.jessi.videoplayer.cache.internal;
 
 import java.io.BufferedReader;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -115,7 +116,11 @@ public class GetRequest {
                 if (socket.getSoTimeout() != timeout) socket.setSoTimeout(timeout);
             }
             character = reader.read();
-            if (character == -1) break;
+            if (character == -1) {
+                // A player may disconnect immediately after opening a socket, especially
+                // during a rapid item switch. An incomplete header is not a valid request.
+                throw new EOFException("Client closed connection before completing request headers");
+            }
             if (stringRequest.length() >= MAX_REQUEST_CHARS) {
                 throw new IOException("HTTP request headers exceed the size limit");
             }
@@ -129,7 +134,11 @@ public class GetRequest {
                 lineEmpty = false;
             }
         }
-        return new GetRequest(stringRequest.toString());
+        try {
+            return new GetRequest(stringRequest.toString());
+        } catch (IllegalArgumentException e) {
+            throw new IOException("Invalid HTTP request", e);
+        }
     }
 
     private String findUri(String request) {
@@ -137,7 +146,7 @@ public class GetRequest {
         if (matcher.find()) {
             return matcher.group(1);
         }
-        throw new IllegalArgumentException("Invalid request `" + request + "`: url not found!");
+        throw new IllegalArgumentException("Invalid HTTP request: URL not found");
     }
 
     @Override

@@ -30,10 +30,19 @@ public class Config {
     public final int socketTimeoutMs;
     /** 是否容忍越界 Range（客户端算出的偏移超出文件末尾时改为返回整个文件，而不是 416）。 */
     public final boolean tolerateOutOfRangeRange;
+    public final File requestStateRoot;
 
     public Config(File cacheRoot, FileNameGenerator fileNameGenerator, DiskUsage diskUsage, SourceInfoStorage sourceInfoStorage,
            HeaderInjector headerInjector, HostnameVerifier hostnameVerifier, TrustManager[] trustAllCerts,
            SourceFactory sourceFactory, int socketTimeoutMs, boolean tolerateOutOfRangeRange) {
+        this(cacheRoot, fileNameGenerator, diskUsage, sourceInfoStorage, headerInjector,
+                hostnameVerifier, trustAllCerts, sourceFactory, socketTimeoutMs,
+                tolerateOutOfRangeRange, cacheRoot);
+    }
+
+    public Config(File cacheRoot, FileNameGenerator fileNameGenerator, DiskUsage diskUsage, SourceInfoStorage sourceInfoStorage,
+           HeaderInjector headerInjector, HostnameVerifier hostnameVerifier, TrustManager[] trustAllCerts,
+           SourceFactory sourceFactory, int socketTimeoutMs, boolean tolerateOutOfRangeRange, File requestStateRoot) {
         this.cacheRoot = cacheRoot;
         this.fileNameGenerator = fileNameGenerator;
         this.diskUsage = diskUsage;
@@ -44,6 +53,7 @@ public class Config {
         this.sourceFactory = sourceFactory;
         this.socketTimeoutMs = socketTimeoutMs;
         this.tolerateOutOfRangeRange = tolerateOutOfRangeRange;
+        this.requestStateRoot = requestStateRoot;
     }
 
     public File generateCacheFile(String url) {
