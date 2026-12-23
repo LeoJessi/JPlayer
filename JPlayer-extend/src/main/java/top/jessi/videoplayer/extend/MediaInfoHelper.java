@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Log;
 
@@ -12,8 +13,10 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -21,6 +24,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import io.github.anilbeesetti.nextlib.mediainfo.AudioStream;
 import io.github.anilbeesetti.nextlib.mediainfo.MediaInfo;
@@ -72,6 +78,60 @@ public class MediaInfoHelper {
     /** Owner -> URI association, so one ExoMediaPlayer cannot cancel another's task. */
     private static final Map<Object, String> sOwnerUris = new IdentityHashMap<>();
 
+    // 播放器只需要轨道名称，不缓存持有 native 输入上下文的 MediaInfo。
+    private static final Object sTrackLock = new Object();
+    private static final int MAX_TRACK_CACHE_ENTRIES = 64;
+    private static final long TRACK_RETRY_COOLDOWN_MS = 15000L;
+    // 与缩略图等其他任务隔离；native 卡住时不创建无限数量的线程。
+    private static final ThreadPoolExecutor sTrackExecutor = new ThreadPoolExecutor(
+            1, 1, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>());
+    private static final Map<String, TrackNames> sTrackCache =
+            new LinkedHashMap<String, TrackNames>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, TrackNames> eldest) {
+                    return size() > MAX_TRACK_CACHE_ENTRIES;
+                }
+            };
+    private static final Map<String, TrackLoadingTask> sTrackLoading = new HashMap<>();
+    private static final Map<Object, TrackLoadingTask> sTrackOwners = new IdentityHashMap<>();
+    private static final Map<String, Long> sTrackRetryAfter =
+            new LinkedHashMap<String, Long>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+                    return size() > MAX_TRACK_CACHE_ENTRIES;
+                }
+            };
+
+    private static final class TrackLoadingTask {
+        final String uri;
+        final Set<Object> owners = Collections.newSetFromMap(new IdentityHashMap<>());
+        volatile boolean canceled;
+        Future<?> future;
+
+        TrackLoadingTask(String uri) {
+            this.uri = uri;
+        }
+    }
+
+    /** 不持有 native 资源的轨道名称快照。 */
+    public static final class TrackNames {
+        private final List<String> audio;
+        private final List<String> subtitles;
+
+        private TrackNames(List<String> audio, List<String> subtitles) {
+            this.audio = Collections.unmodifiableList(audio);
+            this.subtitles = Collections.unmodifiableList(subtitles);
+        }
+
+        @Nullable public String getAudioName(int index) {
+            return index >= 0 && index < audio.size() ? audio.get(index) : null;
+        }
+
+        @Nullable public String getSubtitleName(int index) {
+            return index >= 0 && index < subtitles.size() ? subtitles.get(index) : null;
+        }
+    }
+
     private static final class LoadingTask {
         final String uri;
         final Set<Object> owners = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -90,6 +150,133 @@ public class MediaInfoHelper {
      */
     public interface OnMediaInfoLoadedListener {
         void onMediaInfoLoaded(@Nullable MediaInfo mediaInfo);
+    }
+
+    /** 异步读取轨道名称，提取完成后立即释放 MediaInfo 的 native 资源。 */
+    public static void preloadTrackNames(@NonNull Context context, @NonNull String uri,
+                                         @NonNull Object owner) {
+        synchronized (sTrackLock) {
+            TrackLoadingTask previous = sTrackOwners.get(owner);
+            if (previous != null && uri.equals(previous.uri) && !previous.canceled) return;
+            if (previous != null) detachTrackOwnerLocked(owner, previous);
+            if (sTrackCache.containsKey(uri)) return;
+            Long retryAfter = sTrackRetryAfter.get(uri);
+            if (retryAfter != null && SystemClock.elapsedRealtime() < retryAfter) return;
+            if (retryAfter != null) sTrackRetryAfter.remove(uri);
+            if (sTrackExecutor.isShutdown()) return;
+
+            TrackLoadingTask task = sTrackLoading.get(uri);
+            if (task == null) {
+                task = new TrackLoadingTask(uri);
+                sTrackLoading.put(uri, task);
+                TrackLoadingTask submitted = task;
+                Context appContext = context.getApplicationContext();
+                if (appContext == null) appContext = context;
+                Context parseContext = appContext;
+                task.future = sTrackExecutor.submit(() -> loadTrackNames(parseContext, submitted));
+            }
+            task.owners.add(owner);
+            sTrackOwners.put(owner, task);
+        }
+    }
+
+    @Nullable
+    public static TrackNames getCachedTrackNames(@NonNull String uri) {
+        synchronized (sTrackLock) {
+            return sTrackCache.get(uri);
+        }
+    }
+
+    public static void cancelPreloadTrackNames(@Nullable Object owner) {
+        if (owner == null) return;
+        synchronized (sTrackLock) {
+            TrackLoadingTask task = sTrackOwners.get(owner);
+            if (task != null) detachTrackOwnerLocked(owner, task);
+        }
+    }
+
+    private static void detachTrackOwnerLocked(Object owner, TrackLoadingTask task) {
+        sTrackOwners.remove(owner);
+        task.owners.remove(owner);
+        if (task.owners.isEmpty()) {
+            task.canceled = true;
+            if (sTrackLoading.get(task.uri) == task) sTrackLoading.remove(task.uri);
+            if (task.future != null) {
+                task.future.cancel(true);
+                if (task.future instanceof Runnable) sTrackExecutor.remove((Runnable) task.future);
+            }
+        }
+    }
+
+    private static void loadTrackNames(Context context, TrackLoadingTask task) {
+        try {
+            int maxRetry = isNetworkUri(task.uri) ? MAX_NETWORK_RETRY : 0;
+            for (int attempt = 0; attempt <= maxRetry; attempt++) {
+                if (task.canceled || Thread.currentThread().isInterrupted()) return;
+                if (attempt > 0) {
+                    try {
+                        Thread.sleep(RETRY_DELAY_MS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                TrackNames names = readTrackNames(context, task);
+                if (names == null) continue;
+                synchronized (sTrackLock) {
+                    if (!task.canceled) sTrackCache.put(task.uri, names);
+                }
+                return;
+            }
+            synchronized (sTrackLock) {
+                if (!task.canceled) {
+                    sTrackRetryAfter.put(task.uri, SystemClock.elapsedRealtime() + TRACK_RETRY_COOLDOWN_MS);
+                }
+            }
+        } finally {
+            synchronized (sTrackLock) {
+                if (sTrackLoading.get(task.uri) == task) sTrackLoading.remove(task.uri);
+                for (Object owner : task.owners) {
+                    if (sTrackOwners.get(owner) == task) sTrackOwners.remove(owner);
+                }
+                task.owners.clear();
+            }
+        }
+    }
+
+    @Nullable
+    private static TrackNames readTrackNames(Context context, TrackLoadingTask task) {
+        MediaInfo info = null;
+        try {
+            MediaInfoBuilder builder = new MediaInfoBuilder();
+            builder.from(context, Uri.parse(task.uri));
+            info = builder.build();
+            if (task.canceled || Thread.currentThread().isInterrupted()) return null;
+            if (info == null) {
+                Log.w(TAG, "readTrackNames: media information unavailable");
+                return null;
+            }
+            List<String> audio = new ArrayList<>();
+            for (int i = 0; i < info.getAudioStreams().size(); i++) {
+                audio.add(getAudioTrackName(info, i));
+            }
+            List<String> subtitles = new ArrayList<>();
+            for (int i = 0; i < info.getSubtitleStreams().size(); i++) {
+                subtitles.add(getSubtitleTrackName(info, i));
+            }
+            return new TrackNames(audio, subtitles);
+        } catch (Throwable t) {
+            if (!task.canceled) Log.e(TAG, "readTrackNames failed", t);
+            return null;
+        } finally {
+            if (info != null) {
+                try {
+                    info.release();
+                } catch (Throwable t) {
+                    Log.e(TAG, "Failed to release track metadata", t);
+                }
+            }
+        }
     }
 
     /**
@@ -562,13 +749,20 @@ public class MediaInfoHelper {
                 builder.from(context, Uri.parse(uri));
                 MediaInfo mediaInfo = builder.build();
                 if (task != null && (task.canceled || Thread.currentThread().isInterrupted())) {
+                    if (mediaInfo != null) mediaInfo.release();
                     return null;
                 }
                 if (mediaInfo != null) {
                     Log.d(TAG, "getMediaInfo success (attempt " + (attempt + 1) + "): audioStreams=" + mediaInfo.getAudioStreams().size()
                             + " subtitleStreams=" + mediaInfo.getSubtitleStreams().size());
+                    boolean cacheResult;
                     synchronized (sLoading) {
-                        if (task == null || !task.canceled) sCache.put(uri, mediaInfo);
+                        cacheResult = task == null || !task.canceled;
+                        if (cacheResult) sCache.put(uri, mediaInfo);
+                    }
+                    if (!cacheResult) {
+                        mediaInfo.release();
+                        return null;
                     }
                     return mediaInfo;
                 } else {
@@ -858,6 +1052,10 @@ public class MediaInfoHelper {
      * 清除缓存
      */
     public static void clearCache() {
+        synchronized (sTrackLock) {
+            sTrackCache.clear();
+            sTrackRetryAfter.clear();
+        }
         synchronized (sLoading) {
             sCache.clear();
         }
@@ -867,6 +1065,10 @@ public class MediaInfoHelper {
      * 移除指定 URI 的缓存
      */
     public static void removeCache(@NonNull String uri) {
+        synchronized (sTrackLock) {
+            sTrackCache.remove(uri);
+            sTrackRetryAfter.remove(uri);
+        }
         synchronized (sLoading) {
             sCache.remove(uri);
         }
@@ -876,6 +1078,17 @@ public class MediaInfoHelper {
      * 释放资源，在应用退出时调用
      */
     public static void release() {
+        synchronized (sTrackLock) {
+            for (TrackLoadingTask task : sTrackLoading.values()) {
+                task.canceled = true;
+                if (task.future != null) task.future.cancel(true);
+            }
+            sTrackLoading.clear();
+            sTrackOwners.clear();
+            sTrackCache.clear();
+            sTrackRetryAfter.clear();
+            sTrackExecutor.shutdownNow();
+        }
         synchronized (sLoading) {
             for (LoadingTask task : sLoading.values()) {
                 task.canceled = true;

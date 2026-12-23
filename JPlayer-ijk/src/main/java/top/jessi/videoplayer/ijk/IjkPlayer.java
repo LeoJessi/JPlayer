@@ -26,7 +26,6 @@ import tv.danmaku.ijk.media.player.IjkTimedText;
 import tv.danmaku.ijk.media.player.misc.ITrackInfo;
 import tv.danmaku.ijk.media.player.misc.IjkTrackInfo;
 import top.jessi.videoplayer.player.AbstractPlayer;
-import io.github.anilbeesetti.nextlib.mediainfo.MediaInfo;
 
 public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorListener,
         IMediaPlayer.OnCompletionListener, IMediaPlayer.OnInfoListener,
@@ -74,6 +73,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
     private final Context mAppContext;
     // 保存原始数据源路径，用于 getTrackInfo 中获取媒体信息
     private String mSourcePath;
+    private boolean mTrackPreloadEnabled;
 
     public IjkPlayer(Context context) {
         mAppContext = context;
@@ -229,7 +229,8 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
     public void setDataSource(String path, Map<String, String> headers) {
         if (mMediaPlayer == null) return;
         if (mSourcePath != null && !mSourcePath.equals(path)) {
-            MediaInfoHelper.cancelPreloadMediaInfo(this);
+            MediaInfoHelper.cancelPreloadTrackNames(this);
+            mTrackPreloadEnabled = false;
         }
         headers = JPlayer.resolveHeaders(headers, "ijk");
         this.mSourcePath = path; // 保存原始路径供 getTrackInfo 使用
@@ -252,6 +253,9 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void setDataSource(AssetFileDescriptor fd) {
+        mTrackPreloadEnabled = false;
+        MediaInfoHelper.cancelPreloadTrackNames(this);
+        mSourcePath = null;
         if (mMediaPlayer == null) return;
         try {
             mMediaPlayer.setDataSource(new RawDataSourceProvider(fd));
@@ -282,6 +286,8 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void stop() {
+        mTrackPreloadEnabled = false;
+        MediaInfoHelper.cancelPreloadTrackNames(this);
         if (mMediaPlayer == null) return;
         try {
             mMediaPlayer.stop();
@@ -297,16 +303,20 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
             mMediaPlayer.prepareAsync();
         } catch (IllegalStateException e) {
             notifyError(e);
+            return;
         }
 
-        // 在后台预加载媒体信息，避免首次获取轨道列表时卡顿
+        // 异步获取详细轨道名称，解析完成后释放媒体信息资源。
+        mTrackPreloadEnabled = true;
         if (mSourcePath != null && !mSourcePath.isEmpty()) {
-            MediaInfoHelper.preloadMediaInfo(mAppContext, mSourcePath, null, this);
+            MediaInfoHelper.preloadTrackNames(mAppContext, mSourcePath, this);
         }
     }
 
     @Override
     public void reset() {
+        mTrackPreloadEnabled = false;
+        MediaInfoHelper.cancelPreloadTrackNames(this);
         if (mMediaPlayer == null) return;
         mMediaPlayer.reset();
         mMediaPlayer.setOnVideoSizeChangedListener(this);
@@ -340,9 +350,10 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void release() {
-        if (mMediaPlayer == null) return;
+        mTrackPreloadEnabled = false;
         // 取消当前播放器提交的媒体信息预加载；共享 URI 若仍被其他播放器使用则继续保留。
-        MediaInfoHelper.cancelPreloadMediaInfo(this);
+        MediaInfoHelper.cancelPreloadTrackNames(this);
+        if (mMediaPlayer == null) return;
         mMediaPlayer.setOnErrorListener(null);
         mMediaPlayer.setOnCompletionListener(null);
         mMediaPlayer.setOnInfoListener(null);
@@ -496,9 +507,10 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         int audioSelected = mMediaPlayer.getSelectedTrack(ITrackInfo.MEDIA_TRACK_TYPE_AUDIO);
 
         // 通过 nextlib-mediainfo 获取详细轨道信息
-        MediaInfo mediaInfo = null;
-        if (mSourcePath != null && !mSourcePath.isEmpty()) {
-            mediaInfo = MediaInfoHelper.getMediaInfo(mAppContext, mSourcePath);
+        MediaInfoHelper.TrackNames trackNames = mSourcePath == null ? null
+                : MediaInfoHelper.getCachedTrackNames(mSourcePath);
+        if (trackNames == null && mTrackPreloadEnabled && !TextUtils.isEmpty(mSourcePath)) {
+            MediaInfoHelper.preloadTrackNames(mAppContext, mSourcePath, this);
         }
 
         int audioIndex = 0;      // 音频流在 FFmpeg 中的索引
@@ -510,8 +522,8 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
                 t.trackId = index;
                 t.selected = index == audioSelected;
                 // 优先使用 FFmpeg 获取的详细名称
-                if (mediaInfo != null) {
-                    t.name = MediaInfoHelper.getAudioTrackName(mediaInfo, audioIndex);
+                if (trackNames != null) {
+                    t.name = trackNames.getAudioName(audioIndex);
                 }
                 // 回退到 IJK 自带的名称
                 if (t.name == null || t.name.isEmpty()) {
@@ -525,8 +537,8 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
                 t.trackId = index;
                 t.selected = index == subtitleSelected;
                 // 优先使用 FFmpeg 获取的详细名称
-                if (mediaInfo != null) {
-                    t.name = MediaInfoHelper.getSubtitleTrackName(mediaInfo, subtitleIndex);
+                if (trackNames != null) {
+                    t.name = trackNames.getSubtitleName(subtitleIndex);
                 }
                 // 回退到 IJK 自带的名称
                 if (t.name == null || t.name.isEmpty()) {

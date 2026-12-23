@@ -38,7 +38,6 @@ import java.util.List;
 import java.util.Map;
 
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory;
-import io.github.anilbeesetti.nextlib.mediainfo.MediaInfo;
 import top.jessi.videoplayer.extend.MediaInfoHelper;
 import top.jessi.videoplayer.extend.subtitle.PlayerSubtitleLayer;
 import top.jessi.videoplayer.player.SubtitleLayer;
@@ -70,6 +69,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     private Map<String, String> headers;
     // 保存原始数据源路径，用于 getTrackInfo 中获取媒体信息（path 会在播放开始后被置空）
     private String mSourcePath;
+    private boolean mTrackPreloadEnabled;
     // 标记是否已尝试过 FFmpeg 软解回退
     private boolean mTriedFfmpegFallback = false;
     // 保存当前 Surface，用于 Player 重建后重新绑定
@@ -133,7 +133,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     @Override
     public void setDataSource(String path, Map<String, String> headers) {
         if (mSourcePath != null && !mSourcePath.equals(path)) {
-            MediaInfoHelper.cancelPreloadMediaInfo(this);
+            MediaInfoHelper.cancelPreloadTrackNames(this);
+            mTrackPreloadEnabled = false;
         }
         this.headers = headers;
         this.mSourcePath = path; // 保存原始路径供 getTrackInfo 使用
@@ -162,6 +163,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void stop() {
+        mTrackPreloadEnabled = false;
+        MediaInfoHelper.cancelPreloadTrackNames(this);
         if (mMediaPlayer == null)
             return;
         mMediaPlayer.stop();
@@ -178,15 +181,18 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         mIsPreparing = true;
         mMediaPlayer.setMediaSource(mMediaSource);
         mMediaPlayer.prepare();
+        mTrackPreloadEnabled = true;
 
-        // 在后台预加载媒体信息，避免首次获取轨道列表时卡顿
+        // 异步获取详细轨道名称，解析完成后释放媒体信息资源。
         if (mSourcePath != null && !mSourcePath.isEmpty()) {
-            MediaInfoHelper.preloadMediaInfo(mAppContext, mSourcePath, null, this);
+            MediaInfoHelper.preloadTrackNames(mAppContext, mSourcePath, this);
         }
     }
 
     @Override
     public void reset() {
+        mTrackPreloadEnabled = false;
+        MediaInfoHelper.cancelPreloadTrackNames(this);
         if (mMediaPlayer != null) {
             mMediaPlayer.stop();
             mMediaPlayer.clearMediaItems();
@@ -238,8 +244,9 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void release() {
+        mTrackPreloadEnabled = false;
         // 取消当前播放器提交的媒体信息预加载；共享 URI 若仍被其他播放器使用则继续保留。
-        MediaInfoHelper.cancelPreloadMediaInfo(this);
+        MediaInfoHelper.cancelPreloadTrackNames(this);
         mIsReleased = true; // 标记已释放，阻止延迟重试
         if (mMediaPlayer != null) {
             mMediaPlayer.removeListener(this);
@@ -551,9 +558,10 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
         // 通过 nextlib-mediainfo 获取详细轨道信息
         // 使用 mSourcePath 而不是 path，因为 path 在播放开始后会变为 null
-        MediaInfo mediaInfo = null;
-        if (mSourcePath != null && !mSourcePath.isEmpty()) {
-            mediaInfo = MediaInfoHelper.getMediaInfo(mAppContext, mSourcePath);
+        MediaInfoHelper.TrackNames trackNames = mSourcePath == null ? null
+                : MediaInfoHelper.getCachedTrackNames(mSourcePath);
+        if (trackNames == null && mTrackPreloadEnabled && !TextUtils.isEmpty(mSourcePath)) {
+            MediaInfoHelper.preloadTrackNames(mAppContext, mSourcePath, this);
         }
         for (int groupArrayIndex = 0; groupArrayIndex < trackInfo.getRendererCount(); groupArrayIndex++) {
             TrackGroupArray groupArray = trackInfo.getTrackGroups(groupArrayIndex);
@@ -568,8 +576,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                         t.trackGroupId = groupIndex;
                         t.renderId = groupArrayIndex;
                         // 使用 FFmpeg 获取的详细名称
-                        if (mediaInfo != null) {
-                            t.name = MediaInfoHelper.getAudioTrackName(mediaInfo, groupIndex);
+                        if (trackNames != null) {
+                            t.name = trackNames.getAudioName(groupIndex);
                         }
                         // 如果 FFmpeg 没有获取到，回退到 ExoPlayer 的简单名称
                         if (t.name == null || t.name.isEmpty()) {
@@ -587,8 +595,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                         t.trackGroupId = groupIndex;
                         t.renderId = groupArrayIndex;
                         // 使用 FFmpeg 获取的详细名称
-                        if (mediaInfo != null) {
-                            t.name = MediaInfoHelper.getSubtitleTrackName(mediaInfo, groupIndex);
+                        if (trackNames != null) {
+                            t.name = trackNames.getSubtitleName(groupIndex);
                         }
                         // 如果 FFmpeg 没有获取到，回退到 ExoPlayer 的简单名称
                         if (t.name == null || t.name.isEmpty()) {
