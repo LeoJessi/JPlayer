@@ -15,6 +15,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 import top.jessi.videoplayer.player.AbstractPlayer;
+import top.jessi.videoplayer.player.JPlayer;
 import top.jessi.videoplayer.player.TrackInfo;
 import top.jessi.videoplayer.player.TrackInfoBean;
 
@@ -61,7 +62,7 @@ public class SystemPlayer extends AbstractPlayer implements MediaPlayer.OnErrorL
     public void setDataSource(String path, Map<String, String> headers) {
         if (mMediaPlayer == null) return;
         try {
-            mMediaPlayer.setDataSource(mAppContext, Uri.parse(path), headers);
+            mMediaPlayer.setDataSource(mAppContext, Uri.parse(path), JPlayer.resolveHeaders(headers));
         } catch (Exception e) {
             notifyError(e);
         }

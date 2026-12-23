@@ -15,7 +15,7 @@ import androidx.core.view.ViewCompat;
 
 import top.jessi.player.R;
 import top.jessi.videoplayer.player.BaseVideoView;
-import top.jessi.videoplayer.player.VideoViewManager;
+import top.jessi.videoplayer.player.JPlayer;
 
 /**
  * 页面以及播放器共有逻辑封装
@@ -42,8 +42,8 @@ public class BaseActivity<T extends BaseVideoView> extends AppCompatActivity {
         return true;
     }
 
-    protected VideoViewManager getVideoViewManager() {
-        return VideoViewManager.instance();
+    protected JPlayer getJPlayer() {
+        return JPlayer.instance();
     }
 
     @Override

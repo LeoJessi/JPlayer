@@ -3,6 +3,9 @@ package top.jessi.videoplayer.player;
 import android.app.Application;
 
 import java.util.LinkedHashMap;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
 
 import top.jessi.videoplayer.util.L;
 
@@ -11,7 +14,7 @@ import top.jessi.videoplayer.util.L;
  * 你也可以用来保存常驻内存的VideoView，但是要注意通过Application Context创建，
  * 以免内存泄漏
  */
-public class VideoViewManager {
+public class JPlayer {
 
     /**
      * 保存VideoView的容器
@@ -24,38 +27,69 @@ public class VideoViewManager {
     private boolean mPlayOnMobileNetwork;
 
     /**
-     * VideoViewManager实例
+     * JPlayer实例
      */
-    private static VideoViewManager sInstance;
+    private static volatile JPlayer sInstance;
 
     /**
-     * VideoViewConfig实例
+     * JPlayerConfig实例
      */
-    private static VideoViewConfig sConfig;
+    private static volatile JPlayerConfig sConfig;
 
-    private VideoViewManager() {
+    private JPlayer() {
         mPlayOnMobileNetwork = getConfig().mPlayOnMobileNetwork;
     }
 
     /**
-     * 设置VideoViewConfig
+     * 设置JPlayerConfig
      */
-    public static void setConfig(VideoViewConfig config) {
+    public static void setConfig(JPlayerConfig config) {
         if (sConfig == null) {
-            synchronized (VideoViewConfig.class) {
+            synchronized (JPlayerConfig.class) {
                 if (sConfig == null) {
-                    sConfig = config == null ? VideoViewConfig.newBuilder().build() : config;
+                    sConfig = config == null ? JPlayerConfig.newBuilder().build() : config;
                 }
             }
         }
     }
 
     /**
-     * 获取VideoViewConfig
+     * 获取JPlayerConfig
      */
-    public static VideoViewConfig getConfig() {
+    public static JPlayerConfig getConfig() {
         setConfig(null);
         return sConfig;
+    }
+
+    /** 获取非空的请求头值；存在不同大小写的同名键时优先使用标准拼写。 */
+    public static String getHeaderValue(Map<String, String> headers, String name) {
+        if (headers == null) return null;
+        String selectedKey = null;
+        String value = null;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            String key = entry.getKey();
+            String candidate = entry.getValue();
+            if (!name.equalsIgnoreCase(key) || candidate == null || candidate.trim().isEmpty()) continue;
+            if (selectedKey == null || name.equals(key)
+                    || (!name.equals(selectedKey) && key.compareTo(selectedKey) < 0)) {
+                selectedKey = key;
+                value = candidate.trim();
+            }
+        }
+        return value;
+    }
+
+    /** 返回独立的请求头副本，非空单媒体 User-Agent 优先于全局默认值。 */
+    public static Map<String, String> resolveHeaders(Map<String, String> headers) {
+        Map<String, String> result = headers == null ? new HashMap<>() : new HashMap<>(headers);
+        String userAgent = getHeaderValue(result, "User-Agent");
+        Iterator<String> iterator = result.keySet().iterator();
+        while (iterator.hasNext()) {
+            if ("User-Agent".equalsIgnoreCase(iterator.next())) iterator.remove();
+        }
+        if (userAgent == null) userAgent = getConfig().mUserAgent;
+        if (userAgent != null) result.put("User-Agent", userAgent);
+        return result;
     }
 
     /**
@@ -72,11 +106,11 @@ public class VideoViewManager {
         mPlayOnMobileNetwork = playOnMobileNetwork;
     }
 
-    public static VideoViewManager instance() {
+    public static JPlayer instance() {
         if (sInstance == null) {
-            synchronized (VideoViewManager.class) {
+            synchronized (JPlayer.class) {
                 if (sInstance == null) {
-                    sInstance = new VideoViewManager();
+                    sInstance = new JPlayer();
                 }
             }
         }
@@ -113,7 +147,7 @@ public class VideoViewManager {
     }
 
     /**
-     * 释放掉和tag关联的VideoView，并将其从VideoViewManager中移除
+     * 释放掉和tag关联的VideoView，并将其从JPlayer中移除
      */
     public void releaseByTag(String tag) {
         releaseByTag(tag, true);

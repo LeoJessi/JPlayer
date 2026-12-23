@@ -47,7 +47,7 @@ public class ListFragment extends BaseFragment {
     @Override
     public void onDetach() {
         super.onDetach();
-        getVideoViewManager().releaseByTag(Tag.LIST);
-        getVideoViewManager().releaseByTag(Tag.SEAMLESS);
+        getJPlayer().releaseByTag(Tag.LIST);
+        getJPlayer().releaseByTag(Tag.SEAMLESS);
     }
 }

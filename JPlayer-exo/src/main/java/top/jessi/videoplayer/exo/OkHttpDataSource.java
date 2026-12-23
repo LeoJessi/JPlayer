@@ -41,10 +41,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 
 import okhttp3.CacheControl;
 import okhttp3.Call;
@@ -390,7 +390,7 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
             builder.cacheControl(cacheControl);
         }
 
-        Map<String, String> headers = new HashMap<>();
+        Map<String, String> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
         if (defaultRequestProperties != null) {
             headers.putAll(defaultRequestProperties.getSnapshot());
         }
@@ -398,16 +398,20 @@ public class OkHttpDataSource extends BaseDataSource implements HttpDataSource {
         headers.putAll(requestProperties.getSnapshot());
         headers.putAll(dataSpec.httpRequestHeaders);
 
+        boolean hasUserAgent = false;
         for (Map.Entry<String, String> header : headers.entrySet()) {
             builder.header(header.getKey(), header.getValue());
+            if (HttpHeaders.USER_AGENT.equalsIgnoreCase(header.getKey())) {
+                hasUserAgent = true;
+            }
         }
 
         @Nullable String rangeHeader = buildRangeRequestHeader(position, length);
         if (rangeHeader != null) {
             builder.addHeader(HttpHeaders.RANGE, rangeHeader);
         }
-        if (userAgent != null) {
-            builder.addHeader(HttpHeaders.USER_AGENT, userAgent);
+        if (userAgent != null && !hasUserAgent) {
+            builder.header(HttpHeaders.USER_AGENT, userAgent);
         }
         if (!dataSpec.isFlagSet(DataSpec.FLAG_ALLOW_GZIP)) {
             builder.addHeader(HttpHeaders.ACCEPT_ENCODING, "identity");

@@ -7,7 +7,7 @@ import top.jessi.player.widget.FloatView;
 import top.jessi.player.widget.controller.FloatController;
 import top.jessi.videoplayer.player.PlayState;
 import top.jessi.videoplayer.player.VideoView;
-import top.jessi.videoplayer.player.VideoViewManager;
+import top.jessi.videoplayer.player.JPlayer;
 
 /**
  * 悬浮播放
@@ -27,7 +27,7 @@ public class PIPManager {
 
     private PIPManager() {
         mVideoView = new VideoView(MyApplication.getInstance());
-        VideoViewManager.instance().add(mVideoView, Tag.PIP);
+        JPlayer.instance().add(mVideoView, Tag.PIP);
         mFloatController = new FloatController(MyApplication.getInstance());
         mFloatView = new FloatView(MyApplication.getInstance(), 0, 0);
     }

@@ -13,8 +13,8 @@ import java.lang.reflect.Field;
 
 import top.jessi.videoplayer.controller.ControlWrapper;
 import top.jessi.videoplayer.player.VideoView;
-import top.jessi.videoplayer.player.VideoViewConfig;
-import top.jessi.videoplayer.player.VideoViewManager;
+import top.jessi.videoplayer.player.JPlayerConfig;
+import top.jessi.videoplayer.player.JPlayer;
 
 public final class Utils {
 
@@ -26,7 +26,7 @@ public final class Utils {
      * 获取当前的播放核心
      */
     public static Object getCurrentPlayerFactory() {
-        VideoViewConfig config = VideoViewManager.getConfig();
+        JPlayerConfig config = JPlayer.getConfig();
         Object playerFactory = null;
         try {
             Field mPlayerFactoryField = config.getClass().getDeclaredField("mPlayerFactory");

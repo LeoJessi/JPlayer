@@ -24,7 +24,7 @@ import top.jessi.videoplayer.ijk.IjkPlayerFactory
 import top.jessi.videoplayer.media.SystemPlayerFactory
 import top.jessi.videoplayer.player.PlayerFactory
 import top.jessi.videoplayer.player.VideoView
-import top.jessi.videoplayer.player.VideoViewManager
+import top.jessi.videoplayer.player.JPlayer
 import top.jessi.videoplayer.vlc.VlcPlayerFactory
 import java.io.*
 
@@ -95,7 +95,7 @@ class MainActivity : BaseActivity<VideoView>(), NavigationBarView.OnItemSelected
         }
         if (itemId == R.id.ijk || itemId == R.id.exo || itemId == R.id.media || itemId == R.id.vlc) {
             //切换播放核心，不推荐这么做，我这么写只是为了方便测试
-            val config = VideoViewManager.getConfig()
+            val config = JPlayer.getConfig()
             try {
                 val mPlayerFactoryField = config.javaClass.getDeclaredField("mPlayerFactory")
                 mPlayerFactoryField.isAccessible = true
@@ -147,8 +147,8 @@ class MainActivity : BaseActivity<VideoView>(), NavigationBarView.OnItemSelected
         if (mCurrentIndex != index) {
             //切换tab，释放正在播放的播放器
             if (mCurrentIndex == 1) {
-                videoViewManager.releaseByTag(Tag.LIST)
-                videoViewManager.releaseByTag(Tag.SEAMLESS, false) //注意不能移除
+                getJPlayer().releaseByTag(Tag.LIST)
+                getJPlayer().releaseByTag(Tag.SEAMLESS, false) //注意不能移除
             }
             val transaction = supportFragmentManager.beginTransaction()
             val fragment = mFragments[index]
@@ -165,8 +165,8 @@ class MainActivity : BaseActivity<VideoView>(), NavigationBarView.OnItemSelected
     }
 
     override fun onBackPressed() {
-        if (videoViewManager.onBackPress(Tag.LIST)) return
-        if (videoViewManager.onBackPress(Tag.SEAMLESS)) return
+        if (getJPlayer().onBackPress(Tag.LIST)) return
+        if (getJPlayer().onBackPress(Tag.SEAMLESS)) return
         super.onBackPressed()
     }
 

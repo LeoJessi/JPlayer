@@ -175,7 +175,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
                 getResources().getDisplayMetrics()));
 
         //读取全局配置
-        VideoViewConfig config = VideoViewManager.getConfig();
+        JPlayerConfig config = JPlayer.getConfig();
         mEnableAudioFocus = config.mEnableAudioFocus;
         mProgressManager = config.mProgressManager;
         mPlayerFactory = config.mPlayerFactory;

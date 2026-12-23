@@ -17,7 +17,7 @@ import top.jessi.videoplayer.controller.IControlComponent;
 import top.jessi.videoplayer.controller.ControlWrapper;
 import top.jessi.videoplayer.player.PlayState;
 import top.jessi.videoplayer.player.VideoView;
-import top.jessi.videoplayer.player.VideoViewManager;
+import top.jessi.videoplayer.player.JPlayer;
 
 /**
  * 准备播放界面
@@ -53,7 +53,7 @@ public class PrepareView extends FrameLayout implements IControlComponent {
             @Override
             public void onClick(View v) {
                 mNetWarning.setVisibility(GONE);
-                VideoViewManager.instance().setPlayOnMobileNetwork(true);
+                JPlayer.instance().setPlayOnMobileNetwork(true);
                 mControlWrapper.start();
             }
         });

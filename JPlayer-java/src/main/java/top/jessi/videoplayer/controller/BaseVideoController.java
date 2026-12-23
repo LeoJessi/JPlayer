@@ -22,7 +22,7 @@ import java.util.Map;
 
 import top.jessi.videoplayer.player.PlayState;
 import top.jessi.videoplayer.player.VideoView;
-import top.jessi.videoplayer.player.VideoViewManager;
+import top.jessi.videoplayer.player.JPlayer;
 import top.jessi.videoplayer.util.CutoutUtil;
 import top.jessi.videoplayer.util.L;
 import top.jessi.videoplayer.util.PlayerUtils;
@@ -97,8 +97,8 @@ public abstract class BaseVideoController extends FrameLayout
             LayoutInflater.from(getContext()).inflate(getLayoutId(), this, true);
         }
         mOrientationHelper = new OrientationHelper(getContext().getApplicationContext());
-        mEnableOrientation = VideoViewManager.getConfig().mEnableOrientation;
-        mAdaptCutout = VideoViewManager.getConfig().mAdaptCutout;
+        mEnableOrientation = JPlayer.getConfig().mEnableOrientation;
+        mAdaptCutout = JPlayer.getConfig().mAdaptCutout;
 
         mShowAnim = new AlphaAnimation(0f, 1f);
         mShowAnim.setDuration(300);
@@ -383,7 +383,7 @@ public abstract class BaseVideoController extends FrameLayout
      */
     public boolean showNetWarning() {
         return PlayerUtils.getNetworkType(getContext()) == PlayerUtils.NETWORK_MOBILE
-                && !VideoViewManager.instance().playOnMobileNetwork();
+                && !JPlayer.instance().playOnMobileNetwork();
     }
 
     /**

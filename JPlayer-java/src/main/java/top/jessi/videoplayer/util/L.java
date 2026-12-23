@@ -2,7 +2,7 @@ package top.jessi.videoplayer.util;
 
 import android.util.Log;
 
-import top.jessi.videoplayer.player.VideoViewManager;
+import top.jessi.videoplayer.player.JPlayer;
 
 /**
  * 日志类
@@ -16,7 +16,7 @@ public final class L {
 
     private static final String TAG = "JPlayer";
 
-    private static boolean isDebug = VideoViewManager.getConfig().mIsEnableLog;
+    private static boolean isDebug = JPlayer.getConfig().mIsEnableLog;
 
 
     public static void d(String msg) {

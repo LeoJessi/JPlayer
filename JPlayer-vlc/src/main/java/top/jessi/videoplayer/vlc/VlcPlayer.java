@@ -25,12 +25,14 @@ import org.videolan.libvlc.util.VLCVideoLayout;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
 import top.jessi.videoplayer.player.AbstractPlayer;
 import top.jessi.videoplayer.player.BaseVideoView;
+import top.jessi.videoplayer.player.JPlayer;
 import top.jessi.videoplayer.player.TrackInfo;
 import top.jessi.videoplayer.player.TrackInfoBean;
 import top.jessi.videoplayer.render.RenderViewFactory;
@@ -509,10 +511,28 @@ public class VlcPlayer extends AbstractPlayer implements MediaPlayer.EventListen
                 mMedia.addOption(":demux=avformat");
             }
 
-            if (headers != null && !headers.isEmpty()) {
-                for (Map.Entry<String, String> entry : headers.entrySet()) {
-                    mMedia.addOption(":" + entry.getKey() + "=" + entry.getValue());
+            // 标准请求头优先于旧的 VLC 专用选项，两者均为空时使用全局值。
+            Map<String, String> mediaOptions = headers == null
+                    ? new HashMap<>() : new HashMap<>(headers);
+            String userAgent = JPlayer.getHeaderValue(mediaOptions, "User-Agent");
+            String vlcUserAgent = JPlayer.getHeaderValue(mediaOptions, "http-user-agent");
+            Iterator<String> optionKeys = mediaOptions.keySet().iterator();
+            while (optionKeys.hasNext()) {
+                if ("http-user-agent".equalsIgnoreCase(optionKeys.next())) optionKeys.remove();
+            }
+            if (userAgent == null && vlcUserAgent != null) {
+                // 去除空的标准键，避免与兼容选项产生重复键。
+                optionKeys = mediaOptions.keySet().iterator();
+                while (optionKeys.hasNext()) {
+                    if ("User-Agent".equalsIgnoreCase(optionKeys.next())) optionKeys.remove();
                 }
+                mediaOptions.put("User-Agent", vlcUserAgent);
+            }
+            mediaOptions = JPlayer.resolveHeaders(mediaOptions);
+            for (Map.Entry<String, String> entry : mediaOptions.entrySet()) {
+                String key = "User-Agent".equals(entry.getKey())
+                        ? "http-user-agent" : entry.getKey();
+                mMedia.addOption(":" + key + "=" + entry.getValue());
             }
 
             if (mIsLooping) {

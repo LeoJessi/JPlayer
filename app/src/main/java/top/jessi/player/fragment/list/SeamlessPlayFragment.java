@@ -36,8 +36,8 @@ public class SeamlessPlayFragment extends RecyclerViewAutoPlayFragment {
     protected void initView() {
         super.initView();
 
-        //提前添加到VideoViewManager，供详情使用
-        getVideoViewManager().add(mVideoView, Tag.SEAMLESS);
+        //提前添加到JPlayer，供详情使用
+        getJPlayer().add(mVideoView, Tag.SEAMLESS);
 
         mAdapter.setOnItemClickListener(position -> {
             mSkipToDetail = true;
@@ -135,7 +135,7 @@ public class SeamlessPlayFragment extends RecyclerViewAutoPlayFragment {
         //还原播放器
         View itemView = mLinearLayoutManager.findViewByPosition(mCurPos);
         VideoRecyclerViewAdapter.VideoHolder viewHolder = (VideoRecyclerViewAdapter.VideoHolder) itemView.getTag();
-        mVideoView = getVideoViewManager().get(Tag.SEAMLESS);
+        mVideoView = getJPlayer().get(Tag.SEAMLESS);
         Utils.removeViewFormParent(mVideoView);
         viewHolder.mPlayerContainer.addView(mVideoView, 0);
         // 请点进去看isDissociate的解释

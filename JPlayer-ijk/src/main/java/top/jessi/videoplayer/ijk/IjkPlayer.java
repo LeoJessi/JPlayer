@@ -19,7 +19,7 @@ import top.jessi.videoplayer.player.SubtitleLayer;
 import top.jessi.videoplayer.player.TimedText;
 import top.jessi.videoplayer.player.TrackInfo;
 import top.jessi.videoplayer.player.TrackInfoBean;
-import top.jessi.videoplayer.player.VideoViewManager;
+import top.jessi.videoplayer.player.JPlayer;
 import tv.danmaku.ijk.media.player.IMediaPlayer;
 import tv.danmaku.ijk.media.player.IjkMediaPlayer;
 import tv.danmaku.ijk.media.player.IjkTimedText;
@@ -114,7 +114,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
     public void initPlayer() {
         mMediaPlayer = new IjkMediaPlayer();
         //native日志
-        IjkMediaPlayer.native_setLogLevel(VideoViewManager.getConfig().mIsEnableLog ? IjkMediaPlayer.IJK_LOG_INFO :
+        IjkMediaPlayer.native_setLogLevel(JPlayer.getConfig().mIsEnableLog ? IjkMediaPlayer.IJK_LOG_INFO :
                 IjkMediaPlayer.IJK_LOG_SILENT);
         setOptions();
         mMediaPlayer.setOnErrorListener(this);
@@ -231,6 +231,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         if (mSourcePath != null && !mSourcePath.equals(path)) {
             MediaInfoHelper.cancelPreloadMediaInfo(this);
         }
+        headers = JPlayer.resolveHeaders(headers);
         this.mSourcePath = path; // 保存原始路径供 getTrackInfo 使用
         try {
             Uri uri = Uri.parse(path);
@@ -238,14 +239,9 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
                 RawDataSourceProvider rawDataSourceProvider = RawDataSourceProvider.create(mAppContext, uri);
                 mMediaPlayer.setDataSource(rawDataSourceProvider);
             } else {
-                //处理UA问题
-                if (headers != null) {
-                    String userAgent = headers.get("User-Agent");
-                    if (!TextUtils.isEmpty(userAgent)) {
-                        mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "user_agent", userAgent);
-                        // 移除header中的User-Agent，防止重复
-                        headers.remove("User-Agent");
-                    }
+                String userAgent = headers.remove("User-Agent");
+                if (!TextUtils.isEmpty(userAgent)) {
+                    mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "user_agent", userAgent);
                 }
                 mMediaPlayer.setDataSource(mAppContext, uri, headers);
             }

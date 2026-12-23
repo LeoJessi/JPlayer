@@ -6,8 +6,8 @@ import top.jessi.videoplayer.cache.internal.Logger;
 
 import top.jessi.player.BuildConfig;
 import top.jessi.videoplayer.exo.ExoMediaPlayerFactory;
-import top.jessi.videoplayer.player.VideoViewConfig;
-import top.jessi.videoplayer.player.VideoViewManager;
+import top.jessi.videoplayer.player.JPlayerConfig;
+import top.jessi.videoplayer.player.JPlayer;
 
 /**
  * app
@@ -23,8 +23,10 @@ public class MyApplication extends MultiDexApplication {
         super.onCreate();
         instance = this;
         //播放器配置，注意：此为全局配置，按需开启
-        VideoViewManager.setConfig(VideoViewConfig.newBuilder()
+        JPlayer.setConfig(JPlayerConfig.newBuilder()
                 .setLogEnabled(BuildConfig.DEBUG) //调试的时候请打开日志，方便排错
+                // 播放请求的全局默认 User-Agent，按需设置；单个视频可通过 headers 覆盖
+//                .setUserAgent("MyPlayer/1.0")
                 /** 软解，支持格式较多，可通过自编译so扩展格式，结合 {@link top.jessi.player.widget.videoview.IjkVideoView} 使用更佳 */
 //                .setPlayerFactory(IjkPlayerFactory.create())
 //                .setPlayerFactory(AndroidMediaPlayerFactory.create()) //不推荐使用，兼容性较差

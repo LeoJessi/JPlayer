@@ -10,7 +10,7 @@ import top.jessi.videoplayer.media.SystemPlayerFactory;
 /**
  * 播放器全局配置
  */
-public class VideoViewConfig {
+public class JPlayerConfig {
 
     public static Builder newBuilder() {
         return new Builder();
@@ -34,7 +34,9 @@ public class VideoViewConfig {
 
     public final boolean mAdaptCutout;
 
-    private VideoViewConfig(Builder builder) {
+    @Nullable public final String mUserAgent;
+
+    private JPlayerConfig(Builder builder) {
         mIsEnableLog = builder.mIsEnableLog;
         mEnableOrientation = builder.mEnableOrientation;
         mPlayOnMobileNetwork = builder.mPlayOnMobileNetwork;
@@ -54,6 +56,7 @@ public class VideoViewConfig {
             mRenderViewFactory = builder.mRenderViewFactory;
         }
         mAdaptCutout = builder.mAdaptCutout;
+        mUserAgent = builder.mUserAgent;
     }
 
 
@@ -68,6 +71,7 @@ public class VideoViewConfig {
         private int mScreenScaleType;
         private RenderViewFactory mRenderViewFactory;
         private boolean mAdaptCutout = true;
+        @Nullable private String mUserAgent;
 
         /**
          * 是否监听设备方向来切换全屏/半屏， 默认不开启
@@ -141,8 +145,14 @@ public class VideoViewConfig {
             return this;
         }
 
-        public VideoViewConfig build() {
-            return new VideoViewConfig(this);
+        /** 设置播放请求的默认 User-Agent；单个视频的非空 User-Agent 优先。 */
+        public Builder setUserAgent(@Nullable String userAgent) {
+            mUserAgent = userAgent == null || userAgent.trim().isEmpty() ? null : userAgent.trim();
+            return this;
+        }
+
+        public JPlayerConfig build() {
+            return new JPlayerConfig(this);
         }
     }
 }

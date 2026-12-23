@@ -167,8 +167,8 @@ public class ListViewFragment extends BaseFragment implements OnItemChildClickLi
         mController.addControlComponent(viewHolder.mPrepareView, true);
         Utils.removeViewFormParent(mVideoView);
         viewHolder.mPlayerContainer.addView(mVideoView, 0);
-        //播放之前将VideoView添加到VideoViewManager以便在别的页面也能操作它
-        getVideoViewManager().add(mVideoView, Tag.LIST);
+        //播放之前将VideoView添加到JPlayer以便在别的页面也能操作它
+        getJPlayer().add(mVideoView, Tag.LIST);
         mVideoView.start();
         mCurPosition = position;
     }

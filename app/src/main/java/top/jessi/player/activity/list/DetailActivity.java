@@ -55,7 +55,7 @@ public class DetailActivity extends BaseActivity<VideoView> {
 
     private void initVideoView() {
         //拿到VideoView实例
-        mVideoView = getVideoViewManager().get(Tag.SEAMLESS);
+        mVideoView = getJPlayer().get(Tag.SEAMLESS);
         //如果已经添加到某个父容器，就将其移除
         Utils.removeViewFormParent(mVideoView);
         //把播放器添加到页面的容器中

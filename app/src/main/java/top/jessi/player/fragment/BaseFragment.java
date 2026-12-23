@@ -10,7 +10,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.fragment.app.Fragment;
 
-import top.jessi.videoplayer.player.VideoViewManager;
+import top.jessi.videoplayer.player.JPlayer;
 import top.jessi.videoplayer.util.L;
 
 /**
@@ -89,9 +89,9 @@ public abstract class BaseFragment extends Fragment {
     }
 
     /**
-     * 子类可通过此方法直接拿到VideoViewManager
+     * 子类可通过此方法直接拿到JPlayer
      */
-    protected VideoViewManager getVideoViewManager() {
-        return VideoViewManager.instance();
+    protected JPlayer getJPlayer() {
+        return JPlayer.instance();
     }
 }

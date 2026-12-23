@@ -59,7 +59,7 @@ public class PIPListActivity extends BaseActivity implements OnItemChildClickLis
     @Override
     protected void initView() {
         mPIPManager = PIPManager.getInstance();
-        mVideoView = getVideoViewManager().get(Tag.PIP);
+        mVideoView = getJPlayer().get(Tag.PIP);
         mController = new StandardVideoController(this);
         addControlComponent();
 

@@ -39,7 +39,7 @@ public class PIPActivity extends BaseActivity {
         }
         FrameLayout playerContainer = findViewById(R.id.player_container);
         mPIPManager = PIPManager.getInstance();
-        VideoView videoView = getVideoViewManager().get(Tag.PIP);
+        VideoView videoView = getJPlayer().get(Tag.PIP);
         StandardVideoController controller = new StandardVideoController(this);
         controller.addDefaultControlComponent(getString(R.string.str_pip), false);
         videoView.setVideoController(controller);

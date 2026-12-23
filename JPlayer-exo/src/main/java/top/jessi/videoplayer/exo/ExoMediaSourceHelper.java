@@ -27,9 +27,12 @@ import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 import androidx.media3.extractor.ts.TsExtractor;
 
 import java.io.File;
-import java.lang.reflect.Field;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+
+import top.jessi.videoplayer.player.JPlayer;
 
 import okhttp3.ConnectionPool;
 import okhttp3.OkHttpClient;
@@ -41,8 +44,9 @@ public final class ExoMediaSourceHelper {
 
     private final String mUserAgent;
     private final Context mAppContext;
-    private OkHttpDataSource.Factory mHttpDataSourceFactory;
     private OkHttpClient mOkClient = null;
+    private OkHttpClient mDefaultOkClient;
+    private long mDefaultClientTimeoutMs;
     private Cache mCache;
 
     /**
@@ -57,7 +61,7 @@ public final class ExoMediaSourceHelper {
      *
      * @param timeoutMs 超时时间（毫秒），<= 0 则不修改当前值
      */
-    public void setPrepareTimeoutMs(long timeoutMs) {
+    public synchronized void setPrepareTimeoutMs(long timeoutMs) {
         if (timeoutMs <= 0) return;
         mPrepareTimeoutMs = timeoutMs;
     }
@@ -78,7 +82,7 @@ public final class ExoMediaSourceHelper {
         return sInstance;
     }
 
-    public void setOkClient(OkHttpClient client) {
+    public synchronized void setOkClient(OkHttpClient client) {
         mOkClient = client;
     }
 
@@ -100,6 +104,7 @@ public final class ExoMediaSourceHelper {
 
     public MediaSource getMediaSource(String uri, Map<String, String> headers, boolean isCache, int errorCode) {
         Uri contentUri = Uri.parse(uri);
+        Map<String, String> requestHeaders = JPlayer.resolveHeaders(headers);
 
         // 对于 rtsp 等特殊协议，使用 DefaultMediaSourceFactory 自动处理
         if ("rtsp".equals(contentUri.getScheme())) {
@@ -107,20 +112,16 @@ public final class ExoMediaSourceHelper {
                     .setUri(contentUri)
                     .setMimeType(MimeTypes.APPLICATION_RTSP)
                     .build();
-            return new DefaultMediaSourceFactory(getDataSourceFactory())
+            return new DefaultMediaSourceFactory(getDataSourceFactory(requestHeaders))
                     .createMediaSource(mediaItem);
         }
 
         int contentType = inferContentType(uri);
         DataSource.Factory upstreamFactory;
         if (isCache) {
-            upstreamFactory = getCacheDataSourceFactory();
+            upstreamFactory = getCacheDataSourceFactory(requestHeaders);
         } else {
-            upstreamFactory = getDataSourceFactory();
-        }
-
-        if (mHttpDataSourceFactory != null) {
-            setHeaders(headers);
+            upstreamFactory = getDataSourceFactory(requestHeaders);
         }
 
         // 构建 MediaItem，根据内容类型设置正确的 mimeType
@@ -175,13 +176,13 @@ public final class ExoMediaSourceHelper {
         }
     }
 
-    private DataSource.Factory getCacheDataSourceFactory() {
+    private DataSource.Factory getCacheDataSourceFactory(Map<String, String> headers) {
         if (mCache == null) {
             mCache = newCache();
         }
         return new CacheDataSource.Factory()
                 .setCache(mCache)
-                .setUpstreamDataSourceFactory(getDataSourceFactory())
+                .setUpstreamDataSourceFactory(getDataSourceFactory(headers))
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
     }
 
@@ -192,54 +193,43 @@ public final class ExoMediaSourceHelper {
                 new StandaloneDatabaseProvider(mAppContext));
     }
 
-    private DataSource.Factory getDataSourceFactory() {
-        return new DefaultDataSource.Factory(mAppContext, getHttpDataSourceFactory());
+    private DataSource.Factory getDataSourceFactory(Map<String, String> headers) {
+        return new DefaultDataSource.Factory(mAppContext, getHttpDataSourceFactory(headers));
     }
 
-    private DataSource.Factory getHttpDataSourceFactory() {
-        if (mHttpDataSourceFactory == null) {
-            OkHttpClient client;
-            if (mOkClient == null) {
-                // 使用统一的超时配置（由 AbstractPlayer.getPrepareTimeoutMs() 设置）
-                long timeoutMs = mPrepareTimeoutMs;
-                client = new OkHttpClient.Builder()
+    private synchronized DataSource.Factory getHttpDataSourceFactory(Map<String, String> headers) {
+        OkHttpClient client = mOkClient;
+        if (client == null) {
+            long timeoutMs = mPrepareTimeoutMs;
+            if (mDefaultOkClient == null || mDefaultClientTimeoutMs != timeoutMs) {
+                mDefaultOkClient = new OkHttpClient.Builder()
                         .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                         .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
                         .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                        // 连接失败时自动重试，避免陈旧连接导致 Connection reset
                         .retryOnConnectionFailure(true)
-                        // 缩短连接存活时间，减少使用已被中间设备断开的陈旧连接
                         .connectionPool(new ConnectionPool(5, 3, TimeUnit.MINUTES))
                         .build();
+                mDefaultClientTimeoutMs = timeoutMs;
+            }
+            client = mDefaultOkClient;
+        }
+        Map<String, String> properties = new HashMap<>(headers);
+        String userAgent = mUserAgent;
+        Iterator<Map.Entry<String, String>> iterator = properties.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<String, String> entry = iterator.next();
+            if ("User-Agent".equalsIgnoreCase(entry.getKey())) {
+                if (!TextUtils.isEmpty(entry.getValue())) userAgent = entry.getValue().trim();
+                iterator.remove();
+            } else if (entry.getValue() == null) {
+                iterator.remove();
             } else {
-                client = mOkClient;
+                entry.setValue(entry.getValue().trim());
             }
-            mHttpDataSourceFactory = new OkHttpDataSource.Factory(client)
-                    .setUserAgent(mUserAgent);
         }
-        return mHttpDataSourceFactory;
-    }
-
-    private void setHeaders(Map<String, String> headers) {
-        if (headers != null && !headers.isEmpty()) {
-            if (headers.containsKey("User-Agent")) {
-                String value = headers.remove("User-Agent");
-                if (!TextUtils.isEmpty(value)) {
-                    try {
-                        Field userAgentField = mHttpDataSourceFactory.getClass().getDeclaredField("userAgent");
-                        userAgentField.setAccessible(true);
-                        userAgentField.set(mHttpDataSourceFactory, value.trim());
-                    } catch (Exception e) {
-                        //ignore
-                    }
-                }
-            }
-            for (String k : headers.keySet()) {
-                String v = headers.get(k);
-                if (v != null) headers.put(k, v.trim());
-            }
-            mHttpDataSourceFactory.setDefaultRequestProperties(headers);
-        }
+        return new OkHttpDataSource.Factory(client)
+                .setUserAgent(userAgent)
+                .setDefaultRequestProperties(properties);
     }
 
     public void setCache(Cache cache) {
