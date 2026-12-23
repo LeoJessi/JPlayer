@@ -1,5 +1,7 @@
 package top.jessi.videoplayer.cache.file;
 
+import android.util.AtomicFile;
+
 import top.jessi.videoplayer.cache.Cache;
 import top.jessi.videoplayer.cache.ProxyCacheException;
 import top.jessi.videoplayer.cache.internal.Logger;
@@ -7,10 +9,12 @@ import top.jessi.videoplayer.cache.internal.Logger;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
-import java.io.FileReader;
-import java.io.FileWriter;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -51,6 +55,8 @@ public class FileCache implements Cache {
     /** 两次 lastAccess 刷新之间的最小间隔，避免在热路径上频繁做磁盘 IO。 */
     private static final long LAST_ACCESS_UPDATE_INTERVAL_MS = 60_000L;
     private long mLastAccessUpdateTime;
+    private static final long META_SAVE_INTERVAL_BYTES = 1024 * 1024;
+    private long mUnsavedBytes;
 
     public FileCache(File file) throws ProxyCacheException {
         this(file, new UnlimitedDiskUsage());
@@ -82,12 +88,14 @@ public class FileCache implements Cache {
      */
     private void loadMeta() {
         File metaFile = metaFile();
-        if (!metaFile.exists()) {
+        AtomicFile atomicMeta = new AtomicFile(metaFile);
+        if (!metaFile.exists() && !new File(metaFile.getPath() + ".bak").exists()) {
             // 临时文件缺少旁文件时无法判断是否含稀疏空洞；从头续拉保证不会命中空洞数据。
             contiguousLength = isTempFile(file) ? 0 : file.length();
             return;
         }
-        try (BufferedReader reader = new BufferedReader(new FileReader(metaFile))) {
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(atomicMeta.openRead(), StandardCharsets.UTF_8))) {
             String line = reader.readLine();
             if (line != null) {
                 String[] parts = line.trim().split("\\s+");
@@ -125,13 +133,23 @@ public class FileCache implements Cache {
     }
 
     private void saveMeta() {
-        try (BufferedWriter writer = new BufferedWriter(new FileWriter(metaFile()))) {
+        AtomicFile atomicMeta = new AtomicFile(metaFile());
+        FileOutputStream stream = null;
+        try {
+            // 元数据不能先于其对应的数据落盘，否则异常退出后可能误命中未写入的区间。
+            dataFile.getFD().sync();
+            stream = atomicMeta.startWrite();
+            BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(stream, StandardCharsets.UTF_8));
             writer.write(contiguousLength + " -1 0");
             for (CacheRange range : sparseRanges) {
                 writer.write(" " + range.start + " " + (range.end - range.start));
             }
-        } catch (IOException ignored) {
-            // 旁文件只用于恢复区间，写失败不影响缓存数据本身
+            writer.flush();
+            atomicMeta.finishWrite(stream);
+            mUnsavedBytes = 0;
+        } catch (IOException e) {
+            if (stream != null) atomicMeta.failWrite(stream);
+            Logger.warn("Error saving cache metadata: " + e.getMessage());
         }
     }
 
@@ -186,7 +204,10 @@ public class FileCache implements Cache {
             dataFile.seek(offset);
             dataFile.write(data, 0, length);
             updateContiguous(offset, length);
-            saveMeta();
+            mUnsavedBytes += length;
+            if (mUnsavedBytes >= META_SAVE_INTERVAL_BYTES) {
+                saveMeta();
+            }
             updateLastAccess();
         } catch (IOException e) {
             throw new ProxyCacheException("Error writing " + length + " bytes at " + offset + " to " + file, e);
@@ -230,8 +251,24 @@ public class FileCache implements Cache {
     }
 
     @Override
+    public synchronized long cachedBytes(long offset, long maxLength) {
+        if (offset < 0 || maxLength <= 0) return 0;
+        if (offset < contiguousLength) {
+            return Math.min(maxLength, contiguousLength - offset);
+        }
+        for (CacheRange range : sparseRanges) {
+            if (offset < range.start) break;
+            if (offset < range.end) return Math.min(maxLength, range.end - offset);
+        }
+        return 0;
+    }
+
+    @Override
     public synchronized void close() throws ProxyCacheException {
         try {
+            if (mUnsavedBytes > 0 && isTempFile(file)) {
+                saveMeta();
+            }
             dataFile.close();
             diskUsage.markInactive(file);
             diskUsage.touch(file);
@@ -271,6 +308,12 @@ public class FileCache implements Cache {
         }
 
         File tempMetaFile = metaFile();
+        try {
+            // 稀疏文件可能保留超过有效连续区间的旧尾部，完成文件不能包含这些字节。
+            dataFile.setLength(contiguousLength);
+        } catch (IOException e) {
+            throw new ProxyCacheException("Error truncating completed cache " + file, e);
+        }
         close();
         String fileName = file.getName().substring(0, file.getName().length() - TEMP_POSTFIX.length());
         File completedFile = new File(file.getParentFile(), fileName);
@@ -289,10 +332,17 @@ public class FileCache implements Cache {
         // 完成后整个文件都是连续的，离散区间不再需要
         contiguousLength = file.length();
         sparseRanges.clear();
-        saveMeta();
         if (tempMetaFile.exists()) {
-            // 正式缓存已写入新的 .meta，清除临时下载阶段的旁文件。
+            // 完成文件整体连续，不再需要临时下载阶段的旁文件。
             tempMetaFile.delete();
+        }
+        File backupMetaFile = new File(tempMetaFile.getPath() + ".bak");
+        if (backupMetaFile.exists()) {
+            backupMetaFile.delete();
+        }
+        File pendingMetaFile = new File(tempMetaFile.getPath() + ".new");
+        if (pendingMetaFile.exists()) {
+            pendingMetaFile.delete();
         }
     }
 

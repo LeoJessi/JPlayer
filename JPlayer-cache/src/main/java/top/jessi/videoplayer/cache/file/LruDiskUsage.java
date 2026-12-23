@@ -116,6 +116,14 @@ public abstract class LruDiskUsage implements DiskUsage {
                     if (metaFile.exists() && !metaFile.delete()) {
                         Logger.warn("Error deleting cache metadata " + metaFile);
                     }
+                    File backup = new File(metaFile.getPath() + ".bak");
+                    if (backup.exists() && !backup.delete()) {
+                        Logger.warn("Error deleting cache metadata backup " + backup);
+                    }
+                    File pending = new File(metaFile.getPath() + ".new");
+                    if (pending.exists() && !pending.delete()) {
+                        Logger.warn("Error deleting pending cache metadata " + pending);
+                    }
                     totalCount--;
                     totalSize -= fileSize;
                     Logger.info("Cache file " + file + " is deleted because it exceeds cache limit");

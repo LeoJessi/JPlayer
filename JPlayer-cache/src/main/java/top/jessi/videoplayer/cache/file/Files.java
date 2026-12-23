@@ -38,7 +38,9 @@ class Files {
             result = new LinkedList<>();
             for (File file : files) {
                 // 区间元数据必须与数据文件共同保留/删除，不能作为独立 LRU 项淘汰。
-                if (!file.getName().endsWith(".meta")) {
+                if (!file.getName().endsWith(".meta")
+                        && !file.getName().endsWith(".meta.bak")
+                        && !file.getName().endsWith(".meta.new")) {
                     result.add(file);
                 }
             }

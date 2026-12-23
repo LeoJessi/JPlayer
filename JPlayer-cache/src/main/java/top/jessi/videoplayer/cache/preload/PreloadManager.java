@@ -134,7 +134,7 @@ public class PreloadManager {
      */
     private static final int CACHE_STATE_COMPLETE = 2;
 
-    private final HttpProxyCacheServer mHttpProxyCacheServer;
+    private final Context mApplicationContext;
 
     /**
      * 调度线程：单线程串行，处理预加载跨度重算与任务提交，避免并发竞态
@@ -227,7 +227,7 @@ public class PreloadManager {
     private volatile String mCurrentPlaybackUrl;
 
     private PreloadManager(Context context) {
-        mHttpProxyCacheServer = HttpProxyCacheServer.getInstance(context);
+        mApplicationContext = context.getApplicationContext();
         mScheduler = Executors.newSingleThreadExecutor(r -> new Thread(r, "preload-scheduler"));
         mPriorityTailExecutor = newTailExecutor("preload-tail-priority");
         mTailExecutor = newTailExecutor("preload-tail-background");
@@ -267,13 +267,13 @@ public class PreloadManager {
                 });
     }
 
-    public static PreloadManager getInstance(Context context) {
+    private HttpProxyCacheServer getCacheServer() {
+        return HttpProxyCacheServer.getInstance(mApplicationContext);
+    }
+
+    public static synchronized PreloadManager getInstance(Context context) {
         if (sInstance == null) {
-            synchronized (PreloadManager.class) {
-                if (sInstance == null) {
-                    sInstance = new PreloadManager(context.getApplicationContext());
-                }
-            }
+            sInstance = new PreloadManager(context.getApplicationContext());
         }
         return sInstance;
     }
@@ -578,7 +578,7 @@ public class PreloadManager {
         if (mShutdown) return;
         String url = entry.getKey();
         if (isPreloaded(url) || mInFlight.contains(url) || PreloadTask.isBlackListed(url)) return;
-        mHttpProxyCacheServer.resumePreloadUrl(url);
+        getCacheServer().resumePreloadUrl(url);
         // A completed head task may still own a queued tail job. Do not reset and reuse it:
         // the previous job must retain its own cancellation token and task identity.
         PreloadTask previousTask = mTasks.get(url);
@@ -600,7 +600,7 @@ public class PreloadManager {
         PreloadTask task = new PreloadTask();
         final PreloadTask currentTask = task;
         task.mRawUrl = url;
-        task.mCacheServer = mHttpProxyCacheServer;
+        task.mCacheServer = getCacheServer();
         task.mPreloadLength = mPreloadLength;
         task.mTailExecutor = mTailExecutor;
         task.mListener = (u, preloaded, bytes, costMs) -> {
@@ -741,8 +741,8 @@ public class PreloadManager {
         if (rawUrl == null || rawUrl.isEmpty()) return false;
         synchronized (mTaskLock) {
             if (mPreloadedUrls.contains(rawUrl)) {
-                if (mHttpProxyCacheServer.getCacheFile(rawUrl).exists()
-                        || mHttpProxyCacheServer.getTempCacheFile(rawUrl).exists()) {
+                if (getCacheServer().getCacheFile(rawUrl).exists()
+                        || getCacheServer().getTempCacheFile(rawUrl).exists()) {
                     return true;
                 }
                 // LRU or the OS may remove cache files without going through this manager.
@@ -750,7 +750,7 @@ public class PreloadManager {
                 mCheckedUrls.remove(rawUrl);
             }
             if (mCheckedUrls.contains(rawUrl)) {
-                if (mHttpProxyCacheServer.isCached(rawUrl)) {
+                if (getCacheServer().isCached(rawUrl)) {
                     mPreloadedUrls.add(rawUrl);
                     mCheckedUrls.remove(rawUrl);
                     return true;
@@ -773,13 +773,13 @@ public class PreloadManager {
      */
     private int cacheState(String rawUrl) {
         try {
-            File cacheFile = mHttpProxyCacheServer.getCacheFile(rawUrl);
+            File cacheFile = getCacheServer().getCacheFile(rawUrl);
             if (cacheFile.exists() && cacheFile.length() >= MIN_CACHED_BYTES) {
                 // 正式缓存文件代表代理已经完成整个源文件。
                 // 小于 mPreloadLength 的短视频也不能重复预加载。
                 return CACHE_STATE_COMPLETE;
             }
-            File tempCacheFile = mHttpProxyCacheServer.getTempCacheFile(rawUrl);
+            File tempCacheFile = getCacheServer().getTempCacheFile(rawUrl);
             if (tempCacheFile.exists()) {
                 long length = tempCacheFile.length();
                 // 临时文件可能包含稀疏尾部区间；物理文件长度不代表头部连续缓存长度。
@@ -809,7 +809,7 @@ public class PreloadManager {
                 mInFlight.remove(rawUrl);
                 mPositions.remove(rawUrl);
             }
-            boolean deleted = mHttpProxyCacheServer.clearCacheFile(rawUrl);
+            boolean deleted = getCacheServer().clearCacheFile(rawUrl);
             mComputeGeneration.incrementAndGet();
             return deleted;
         }
@@ -826,7 +826,7 @@ public class PreloadManager {
     public boolean clearAllCache() {
         synchronized (mTaskLock) {
             cancelAllTasks();
-            boolean deleted = mHttpProxyCacheServer.clearAllCache();
+            boolean deleted = getCacheServer().clearAllCache();
             clearPreloadState();
             mComputeGeneration.incrementAndGet();
             return deleted;
@@ -901,7 +901,7 @@ public class PreloadManager {
                 urls.removeAll(other.getUrlsSnapshot());
             }
         }
-        mHttpProxyCacheServer.cancelRequestsForUrls(urls);
+        getCacheServer().cancelRequestsForUrls(urls);
     }
 
     private void cancelTasksOutsideActiveSessionsLocked() {
@@ -944,12 +944,12 @@ public class PreloadManager {
         if (previousUrl != null && !previousUrl.equals(rawUrl)) {
             // 客户端在调用本方法前已 Release 旧播放器（日志顺序：Release 旧 -> getPlayUrl(新) -> Init 新），
             // 因此可以安全地取消旧 URL 仍在进行的代理请求，立即释放被占用的代理线程；
-            // 否则这些请求要等看门狗超时（15~20s）才会被回收，期间新页面的起播请求只能排队。
+            // 否则这些请求要等看门狗超时才会被回收，期间新页面的起播请求只能排队。
             Logger.info("取消上一页面 URL 的代理请求：" + previousUrl);
             cancelTask(previousUrl);
-            mHttpProxyCacheServer.cancelRequestsForUrls(Collections.singletonList(previousUrl));
+            getCacheServer().cancelRequestsForUrls(Collections.singletonList(previousUrl));
         }
-        boolean fullyCached = mHttpProxyCacheServer.isCached(rawUrl);
+        boolean fullyCached = getCacheServer().isCached(rawUrl);
         if (fullyCached) {
             mPreloadedUrls.add(rawUrl);
             mCheckedUrls.remove(rawUrl);
@@ -958,7 +958,7 @@ public class PreloadManager {
             Logger.info("播放接管：保留当前 URL 的缓存请求，等待播放器复用已有缓存");
         }
         reportHitOrMiss(rawUrl);
-        String playUrl = mHttpProxyCacheServer.getProxyUrl(rawUrl);
+        String playUrl = getCacheServer().getProxyUrl(rawUrl);
         Logger.info("播放地址模式：" + (playUrl.startsWith("file:") ? "完整文件" : "本地代理"));
         return playUrl;
     }
@@ -1037,28 +1037,41 @@ public class PreloadManager {
      * 释放全部预加载资源（一般在应用退出时调用）
      */
     public void shutdown() {
-        mShutdown = true;
         List<PreloadSession> sessions;
         synchronized (mTaskLock) {
+            if (mShutdown) return;
             for (PreloadTask task : mTasks.values()) {
-                task.cancel();
+                try {
+                    task.cancel();
+                } catch (RuntimeException e) {
+                    Logger.warn("Error canceling preload during shutdown: " + e.getMessage());
+                }
             }
-            mTasks.clear();
-            mInFlight.clear();
-            mPositions.clear();
-            sessions = new ArrayList<>(mSessions);
-            mSessions.clear();
-            mManualPlaybackBuffering = false;
-            mPlaybackBuffering = false;
-            mPreloadedUrls.clear();
-            mCheckedUrls.clear();
-            // 业务方可能传入持有 Activity 的匿名内部类，不清掉会泄漏
-            mPreloadListener = null;
+            // 与 getInstance() 原子地切换状态；不在类锁内调用上游取消逻辑。
+            synchronized (PreloadManager.class) {
+                mShutdown = true;
+                mTasks.clear();
+                mInFlight.clear();
+                mPositions.clear();
+                sessions = new ArrayList<>(mSessions);
+                mSessions.clear();
+                mManualPlaybackBuffering = false;
+                mPlaybackBuffering = false;
+                mPreloadedUrls.clear();
+                mCheckedUrls.clear();
+                // 业务方可能传入持有 Activity 的匿名内部类，不清掉会泄漏
+                mPreloadListener = null;
+                // 已向旧任务发出取消信号后，才允许其他线程创建新管理器。
+                if (sInstance == this) sInstance = null;
+            }
         }
-        for (PreloadSession session : sessions) session.close();
-        mWorkerPool.shutdownNow();
-        mScheduler.shutdownNow();
-        mPriorityTailExecutor.shutdownNow();
-        mTailExecutor.shutdownNow();
+        try {
+            for (PreloadSession session : sessions) session.close();
+        } finally {
+            mWorkerPool.shutdownNow();
+            mScheduler.shutdownNow();
+            mPriorityTailExecutor.shutdownNow();
+            mTailExecutor.shutdownNow();
+        }
     }
 }

@@ -2,6 +2,8 @@ package top.jessi.videoplayer.cache.internal;
 
 import android.os.SystemClock;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static top.jessi.videoplayer.cache.internal.Preconditions.checkNotNull;
@@ -30,12 +32,14 @@ class ProxyCache {
      * 后续需要更多数据时由 {@link #readSourceAsync()} 从断点继续。
      */
     private static final long MAX_READ_AHEAD_BYTES = 8L * 1024 * 1024;
+    /** 并发离散请求之间的最小回源时间片和读取量，避免小数据块导致频繁重连。 */
+    private static final long FAIR_READ_BYTES = 256L * 1024;
+    private static final long FAIR_READ_TIME_MS = 1000L;
 
     /**
-     * {@link #read} 等待缓存数据的最长时长。
-     * <p>超过该时长仍拿不到数据就抛出异常释放代理线程，避免线程被慢源站永久占死。
+     * {@link #read} 等待首个可用字节的最长时长。
      */
-    private static final long MAX_WAIT_FOR_SOURCE_MS = 8000L;
+    private static final long MAX_WAIT_FOR_SOURCE_MS = 45000L;
 
     /**
      * 单次回源读取失败后的最大尝试次数（含首次）。
@@ -54,13 +58,35 @@ class ProxyCache {
     private volatile long confirmedEof = -1;
     /** 最近一次回源读取是否已结束（用于在读满预读量后立刻续传，不必等线程终止）。 */
     private volatile boolean sourceReadDone = true;
+    private volatile SourceProgress sourceProgress;
     private volatile int percentsAvailable = -1;
 
-    /**
-     * 最近一次 {@link #read} 请求的偏移，供 {@link #readSource()} 决定续传起点。
-     * <p>{@code -1} 表示无待处理请求。
-     */
-    private volatile long pendingRequestOffset = -1;
+    /** 未知长度的完整响应按所有消费者请求过的最远位置限制预读。由 wc 保护。 */
+    private long furthestRequestOffset;
+    /** 等待缓存的读取按进入顺序调度，不能让后续请求覆盖前一个请求的位置。 */
+    private final List<PendingRead> pendingReads = new ArrayList<>();
+
+    private static final class PendingRead {
+        final long offset;
+        final int length;
+
+        PendingRead(long offset, int length) {
+            this.offset = offset;
+            this.length = length;
+        }
+    }
+
+    private static final class SourceProgress {
+        final Object attempt;
+        final long start;
+        final long offset;
+
+        SourceProgress(Object attempt, long start, long offset) {
+            this.attempt = attempt;
+            this.start = start;
+            this.offset = offset;
+        }
+    }
 
     public ProxyCache(Source source, Cache cache) {
         this.source = checkNotNull(source);
@@ -69,16 +95,20 @@ class ProxyCache {
     }
 
     public int read(byte[] buffer, long offset, int length) throws ProxyCacheException {
+        return read(buffer, offset, length, null);
+    }
+
+    protected int read(byte[] buffer, long offset, int length, Runnable onSourceProgress)
+            throws ProxyCacheException {
         ProxyCacheUtils.assertBuffer(buffer, offset, length);
         if (length == 0) {
             return 0;
         }
 
-        // Range 请求落在源文件末尾时，最后一次读取不足 DEFAULT_BUFFER_SIZE 是正常情况。
-        // 若仍等待完整 length，稀疏尾部区间会在 EOF 前一直等待，导致尾部预加载/播放卡住。
+        // 有可用数据时允许短读，避免慢速源站必须填满整个缓冲区才能播放。
         int requiredLength = length;
-        // 完全命中时不查询源站元数据；只有读取尾部不足一个缓冲块时才需要文件总长。
-        if (!cache.isCached(offset, length)) {
+        // 已有数据时不查询源站元数据。
+        if (cache.cachedBytes(offset, length) == 0) {
             long sourceLength = cache.isCompleted() ? cache.available() : source.length();
             if (sourceLength >= 0) {
                 if (offset >= sourceLength) {
@@ -91,41 +121,72 @@ class ProxyCache {
             }
         }
 
-        // 记录本次请求位置：readSource 会优先从这里续传，
-        // 使"末尾 moov"这类离散区间也能被缓存，而不总是从顺序前缀开头重下。
-        pendingRequestOffset = offset;
         synchronized (wc) {
+            furthestRequestOffset = Math.max(furthestRequestOffset, offset);
             wc.notifyAll();
         }
 
-        boolean cacheHasEnoughData = cache.isCached(offset, requiredLength);
+        PendingRead pending = new PendingRead(offset, requiredLength);
+        boolean registered = false;
+        try {
+            boolean cacheHasEnoughData = cache.cachedBytes(offset, requiredLength) > 0;
 
-        if (!cacheHasEnoughData && !cache.isCompleted() && !stopped) {
-            // 缓存不够，启动后台线程从源读取
-            long waitStartedAt = SystemClock.elapsedRealtime();
-            while (!cache.isCached(offset, requiredLength) && !cache.isCompleted() && !stopped) {
-                long eof = confirmedEof;
-                if (eof >= 0) {
-                    if (offset >= eof) return -1;
-                    requiredLength = (int) Math.min((long) requiredLength, eof - offset);
-                    if (cache.isCached(offset, requiredLength)) break;
+            if (!cacheHasEnoughData && !cache.isCompleted() && !stopped) {
+                synchronized (wc) {
+                    pendingReads.add(pending);
+                    registered = true;
+                    wc.notifyAll();
                 }
-                readSourceAsync();
-                waitForSourceData();
-                checkReadSourceErrorsCount();
-                if (SystemClock.elapsedRealtime() - waitStartedAt >= MAX_WAIT_FOR_SOURCE_MS) {
-                    throw new ProxyCacheException("Timeout waiting for source data at offset "
-                            + offset + " of " + source.getUrl());
+                // 缓存不够，启动后台线程从源读取
+                long waitStartedAt = SystemClock.elapsedRealtime();
+                long observedProgress = -1;
+                Object observedAttempt = null;
+                while (cache.cachedBytes(offset, requiredLength) == 0 && !cache.isCompleted() && !stopped) {
+                    long eof = confirmedEof;
+                    if (eof >= 0) {
+                        if (offset >= eof) return -1;
+                        requiredLength = (int) Math.min((long) requiredLength, eof - offset);
+                        if (cache.cachedBytes(offset, requiredLength) > 0) break;
+                    }
+                    readSourceAsync();
+                    waitForSourceData();
+                    checkReadSourceErrorsCount();
+                    SourceProgress progress = sourceProgress;
+                    if (progress != null && progress.attempt != observedAttempt) {
+                        observedAttempt = progress.attempt;
+                        observedProgress = -1;
+                    }
+                    if (progress != null && progress.start <= offset
+                            && progress.offset > observedProgress && progress.offset <= offset) {
+                        observedProgress = progress.offset;
+                        waitStartedAt = SystemClock.elapsedRealtime();
+                        if (onSourceProgress != null) onSourceProgress.run();
+                    }
+                    if (SystemClock.elapsedRealtime() - waitStartedAt >= MAX_WAIT_FOR_SOURCE_MS
+                            && cache.cachedBytes(offset, requiredLength) == 0 && !cache.isCompleted()) {
+                        throw new ProxyCacheException("Timeout waiting for source data at offset "
+                                + offset + " of " + source.getUrl());
+                    }
+                }
+            }
+
+            if (stopped) throw new ProxyCacheException("Cache is shut down");
+            int available = (int) cache.cachedBytes(offset, requiredLength);
+            if (available == 0) return -1;
+            int read = cache.read(buffer, offset, available);
+            if (cache.isCompleted() && percentsAvailable != 100) {
+                percentsAvailable = 100;
+                onCachePercentsAvailableChanged(100);
+            }
+            return read;
+        } finally {
+            if (registered) {
+                synchronized (wc) {
+                    pendingReads.remove(pending);
+                    wc.notifyAll();
                 }
             }
         }
-
-        int read = cache.read(buffer, offset, requiredLength);
-        if (cache.isCompleted() && percentsAvailable != 100) {
-            percentsAvailable = 100;
-            onCachePercentsAvailableChanged(100);
-        }
-        return read;
     }
 
     private void checkReadSourceErrorsCount() throws ProxyCacheException {
@@ -153,6 +214,9 @@ class ProxyCache {
                 onError(e);
             }
         }
+        synchronized (wc) {
+            wc.notifyAll();
+        }
     }
 
     private synchronized void readSourceAsync() throws ProxyCacheException {
@@ -161,8 +225,18 @@ class ProxyCache {
                 && !sourceReadDone;
         if (!stopped && !cache.isCompleted() && !readingInProgress) {
             // 在同步块内置位，避免另一个 read() 并发重复启动读取线程。
+            long requestedOffset = -1;
+            synchronized (wc) {
+                for (PendingRead pending : pendingReads) {
+                    if (cache.cachedBytes(pending.offset, pending.length) == 0) {
+                        requestedOffset = pending.offset;
+                        break;
+                    }
+                }
+            }
+            final long startOffset = requestedOffset;
             sourceReadDone = false;
-            sourceReaderThread = new Thread(new SourceReaderRunnable(), "Source reader for " + source);
+            sourceReaderThread = new Thread(() -> readSource(startOffset), "Source reader for " + source);
             sourceReaderThread.start();
         }
     }
@@ -172,6 +246,7 @@ class ProxyCache {
             try {
                 wc.wait(1000);
             } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
                 throw new ProxyCacheException("Waiting source data is interrupted!", e);
             }
         }
@@ -199,7 +274,7 @@ class ProxyCache {
     protected void onCachePercentsAvailableChanged(int percentsAvailable) {
     }
 
-    private void readSource() {
+    private void readSource(long requestedOffset) {
         sourceReadDone = false;
         long sourceAvailable = -1;
         long offset = 0;
@@ -209,22 +284,29 @@ class ProxyCache {
             offset = cache.available();
             // 若请求的是更靠后的离散区间（如末尾 moov），从请求位置续传，
             // 避免把整个文件从顺序前缀重下一遍。
-            long requestOffset = pendingRequestOffset;
+            long requestOffset = requestedOffset;
             if (requestOffset > offset) {
                 offset = requestOffset;
             }
-            sourceReadOffset = offset;
             sourceAvailable = source.length();
+            // 对总长度未知的资源，从头打开完整响应；206 且总长度为 * 时不能凭 EOF 判断资源结束。
+            if (sourceAvailable < 0) offset = 0;
+            sourceReadOffset = offset;
             byte[] buffer = new byte[ProxyCacheUtils.DEFAULT_BUFFER_SIZE];
             int readBytes;
             boolean reachedEof = false;
             int attempts = 0;
             while (!reachedEof) {
                 try {
+                    Object attempt = new Object();
+                    long attemptStart = offset;
+                    long firstByteAt = -1;
+                    sourceProgress = null;
                     source.open(offset);
                     sourceAvailable = source.length();
                     boolean hitReadAheadLimit = false;
                     while ((readBytes = source.read(buffer)) != -1) {
+                        if (readBytes == 0) continue;
                         synchronized (stopLock) {
                             if (isStopped()) {
                                 return;
@@ -232,12 +314,20 @@ class ProxyCache {
                             cache.appendAt(offset, buffer, readBytes);
                         }
                         offset += readBytes;
+                        if (firstByteAt < 0) firstByteAt = SystemClock.elapsedRealtime();
+                        sourceProgress = new SourceProgress(attempt, attemptStart, offset);
                         notifyNewCacheDataAvailable(cache.available(), sourceAvailable);
+                        if (sourceAvailable >= 0
+                                && (offset - attemptStart >= FAIR_READ_BYTES
+                                || SystemClock.elapsedRealtime() - firstByteAt >= FAIR_READ_TIME_MS)
+                                && hasOtherPendingRead(requestOffset, offset)) {
+                            return;
+                        }
                         if (sourceAvailable < 0 && source.isEofAtResourceEnd()) {
                             // Keep the full response open: reopening an unknown-length response
                             // as a 206 cannot establish whether its EOF ends the resource.
                             synchronized (wc) {
-                                while (!isStopped() && offset - pendingRequestOffset >= MAX_READ_AHEAD_BYTES) {
+                                while (!isStopped() && offset - furthestRequestOffset >= MAX_READ_AHEAD_BYTES) {
                                     wc.wait(1000);
                                 }
                             }
@@ -277,6 +367,7 @@ class ProxyCache {
                     Logger.warn("回源读取中断，重试：offset=" + offset + " attempt=" + attempts
                             + " error=" + e.getMessage());
                     closeSource();
+                    if (sourceAvailable < 0) offset = 0;
                 }
             }
             if (reachedEof) {
@@ -319,6 +410,9 @@ class ProxyCache {
     private void tryComplete() throws ProxyCacheException {
         synchronized (stopLock) {
             long length = source.length();
+            if (length < 0) {
+                length = confirmedEof;
+            }
             if (!isStopped() && length >= 0 && cache.available() == length) {
                 cache.complete();
             }
@@ -346,11 +440,21 @@ class ProxyCache {
         }
     }
 
-    private class SourceReaderRunnable implements Runnable {
-
-        @Override
-        public void run() {
-            readSource();
+    private boolean hasOtherPendingRead(long currentOffset, long nextSourceOffset)
+            throws ProxyCacheException {
+        synchronized (wc) {
+            boolean currentSatisfied = true;
+            boolean otherWaiting = false;
+            for (PendingRead pending : pendingReads) {
+                if (pending.offset == currentOffset && cache.cachedBytes(pending.offset, pending.length) == 0) {
+                    currentSatisfied = false;
+                } else if (pending.offset != currentOffset
+                        && cache.cachedBytes(pending.offset, pending.length) == 0
+                        && pending.offset != nextSourceOffset) {
+                    otherWaiting = true;
+                }
+            }
+            return currentSatisfied && otherWaiting;
         }
     }
 }

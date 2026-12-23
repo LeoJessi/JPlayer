@@ -114,13 +114,9 @@ public class HttpProxyCacheServer {
      * @param context any context; its application context is used.
      * @return the shared {@link HttpProxyCacheServer} instance.
      */
-    public static HttpProxyCacheServer getInstance(Context context) {
+    public static synchronized HttpProxyCacheServer getInstance(Context context) {
         if (sInstance == null) {
-            synchronized (HttpProxyCacheServer.class) {
-                if (sInstance == null) {
-                    sInstance = new Builder(context.getApplicationContext()).build();
-                }
-            }
+            sInstance = new Builder(context.getApplicationContext()).build();
         }
         return sInstance;
     }
@@ -224,32 +220,37 @@ public class HttpProxyCacheServer {
     }
 
     public void shutdown() {
-        if (mShutdown) {
-            return;
-        }
-        mShutdown = true;
-        Logger.info("Shutdown proxy server");
-
-        shutdownClients();
-
-        config.sourceInfoStorage.release();
-
-        waitConnectionThread.interrupt();
-        try {
-            if (!serverSocket.isClosed()) {
-                serverSocket.close();
+        synchronized (HttpProxyCacheServer.class) {
+            if (mShutdown) {
+                return;
             }
-        } catch (IOException e) {
-            onError(new ProxyCacheException("Error shutting down proxy server", e));
-        } finally {
-            // 关闭尚未开始处理的 accepted socket，避免 shutdownNow 丢弃任务时泄漏 socket。
-            for (Runnable pending : socketProcessor.shutdownNow()) {
-                if (pending instanceof SocketProcessorRunnable) {
-                    releaseSocket(((SocketProcessorRunnable) pending).socket);
+            mShutdown = true;
+            Logger.info("Shutdown proxy server");
+
+            shutdownClients();
+
+            config.sourceInfoStorage.release();
+
+            waitConnectionThread.interrupt();
+            try {
+                if (!serverSocket.isClosed()) {
+                    serverSocket.close();
+                }
+            } catch (IOException e) {
+                onError(new ProxyCacheException("Error shutting down proxy server", e));
+            } finally {
+                // 关闭尚未开始处理的 accepted socket，避免 shutdownNow 丢弃任务时泄漏 socket。
+                for (Runnable pending : socketProcessor.shutdownNow()) {
+                    if (pending instanceof SocketProcessorRunnable) {
+                        releaseSocket(((SocketProcessorRunnable) pending).socket);
+                    }
+                }
+                config.diskUsage.shutdown();
+                pinger.shutdown();
+                if (sInstance == this) {
+                    sInstance = null;
                 }
             }
-            config.diskUsage.shutdown();
-            pinger.shutdown();
         }
     }
 
@@ -426,7 +427,12 @@ public class HttpProxyCacheServer {
         boolean deletedCache = StorageUtils.deleteFile(cacheFile.getAbsolutePath());
         boolean deletedTempMeta = StorageUtils.deleteFile(tempMetaFile.getAbsolutePath());
         boolean deletedCacheMeta = StorageUtils.deleteFile(cacheMetaFile.getAbsolutePath());
-        return deletedTemp && deletedCache && deletedTempMeta && deletedCacheMeta;
+        boolean deletedTempBackup = StorageUtils.deleteFile(tempMetaFile.getAbsolutePath() + ".bak");
+        boolean deletedCacheBackup = StorageUtils.deleteFile(cacheMetaFile.getAbsolutePath() + ".bak");
+        boolean deletedTempPending = StorageUtils.deleteFile(tempMetaFile.getAbsolutePath() + ".new");
+        boolean deletedCachePending = StorageUtils.deleteFile(cacheMetaFile.getAbsolutePath() + ".new");
+        return deletedTemp && deletedCache && deletedTempMeta && deletedCacheMeta
+                && deletedTempBackup && deletedCacheBackup && deletedTempPending && deletedCachePending;
     }
 
     private static void checkNotMainThread() {

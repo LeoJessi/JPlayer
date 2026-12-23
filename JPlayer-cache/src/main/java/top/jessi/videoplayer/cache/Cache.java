@@ -26,6 +26,19 @@ public interface Cache {
                 && offset + length <= available();
     }
 
+    /** Returns the number of consecutive cached bytes starting at offset, up to maxLength. */
+    default long cachedBytes(long offset, long maxLength) throws ProxyCacheException {
+        if (offset < 0 || maxLength <= 0) return 0;
+        long low = 0;
+        long high = Math.min(maxLength, Long.MAX_VALUE - offset);
+        while (low < high) {
+            long mid = low + (high - low) / 2 + 1;
+            if (isCached(offset, mid)) low = mid;
+            else high = mid - 1;
+        }
+        return low;
+    }
+
     /**
      * 在指定偏移写入数据（支持"空洞写入"）。
      * <p>用于把文件末尾的 moov 等元数据写入缓存，使其不落在顺序前缀内。

@@ -47,10 +47,10 @@ class HttpProxyCache extends ProxyCache {
      * 主动关闭 socket 释放代理线程，避免线程被一个不再读取的连接永久占死。
      * <p>写 socket 不受 {@code SO_TIMEOUT} 约束，必须有这层看门狗兜底。
      */
-    private static final long RESPONSE_IDLE_TIMEOUT_MS = 15000L;
+    private static final long RESPONSE_IDLE_TIMEOUT_MS = 60000L;
     /**
      * 看门狗检查周期。
-     * <p>比空闲阈值密一些，让卡死连接在 15~20s 内被释放，而不是最长 30s。
+     * <p>比空闲阈值密一些，让卡死连接在达到空闲阈值后及时释放。
      */
     private static final long RESPONSE_WATCHDOG_PERIOD_MS = 5000L;
 
@@ -361,7 +361,7 @@ class HttpProxyCache extends ProxyCache {
         int readBytes;
         while (!mCanceled && !guard.isCanceled() && remaining != 0
                 && (readBytes = read(buffer, offset, remaining < 0 ? buffer.length
-                        : (int) Math.min(buffer.length, remaining))) != -1) {
+                        : (int) Math.min(buffer.length, remaining), guard::touch)) != -1) {
             out.write(buffer, 0, readBytes);
             offset += readBytes;
             if (remaining > 0) remaining -= readBytes;

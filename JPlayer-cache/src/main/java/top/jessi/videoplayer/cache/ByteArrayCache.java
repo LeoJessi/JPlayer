@@ -24,13 +24,15 @@ public class ByteArrayCache implements Cache {
 
     @Override
     public int read(byte[] buffer, long offset, int length) throws ProxyCacheException {
-        if (offset >= data.length) {
+        byte[] snapshot = data;
+        if (offset >= snapshot.length) {
             return -1;
         }
         if (offset > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("Too long offset for memory cache " + offset);
         }
-        return new ByteArrayInputStream(data).read(buffer, (int) offset, length);
+        return new ByteArrayInputStream(snapshot, (int) offset, snapshot.length - (int) offset)
+                .read(buffer, 0, length);
     }
 
     @Override
