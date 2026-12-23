@@ -11,6 +11,7 @@ import top.jessi.videoplayer.cache.file.TotalCountLruDiskUsage;
 import top.jessi.videoplayer.cache.file.TotalSizeLruDiskUsage;
 import top.jessi.videoplayer.cache.headers.EmptyHeadersInjector;
 import top.jessi.videoplayer.cache.headers.HeaderInjector;
+import top.jessi.videoplayer.player.JPlayer;
 import top.jessi.videoplayer.cache.sourcestorage.SourceInfoStorage;
 import top.jessi.videoplayer.cache.sourcestorage.SourceInfoStorageFactory;
 
@@ -750,6 +751,7 @@ public class HttpProxyCacheServer {
 
         /**
          * Add headers along the request to the server
+         * <p>If no non-empty User-Agent is supplied, the global player User-Agent is used.
          *
          * @param headerInjector to inject header base on url
          * @return a builder
@@ -886,7 +888,14 @@ public class HttpProxyCacheServer {
             SourceFactory sourceFactory = this.sourceFactory != null ? this.sourceFactory
                     : new HttpUrlSourceFactory(hostnameVerifier, trustAllCerts, sourceTimeoutMs,
                             sourceReadTimeoutMs);
-            return new Config(cacheRoot, fileNameGenerator, diskUsage, sourceInfoStorage, headerInjector,
+            HeaderInjector customInjector = headerInjector;
+            HeaderInjector upstreamHeaders = new HeaderInjector() {
+                @Override
+                public Map<String, String> addHeaders(String url) {
+                    return JPlayer.resolveHeaders(checkNotNull(customInjector.addHeaders(url)), "cache");
+                }
+            };
+            return new Config(cacheRoot, fileNameGenerator, diskUsage, sourceInfoStorage, upstreamHeaders,
                     hostnameVerifier, trustAllCerts, sourceFactory, socketTimeoutMs, tolerateOutOfRangeRange);
         }
 
