@@ -74,6 +74,8 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
     // 保存原始数据源路径，用于 getTrackInfo 中获取媒体信息
     private String mSourcePath;
     private boolean mTrackPreloadEnabled;
+    // IJK 轨道切换和字幕回调可能异步到达，禁用后忽略已排队的字幕。
+    private volatile boolean mSubtitleDisabled;
 
     public IjkPlayer(Context context) {
         mAppContext = context;
@@ -112,6 +114,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void initPlayer() {
+        mSubtitleDisabled = false;
         mMediaPlayer = new IjkMediaPlayer();
         //native日志
         IjkMediaPlayer.native_setLogLevel(JPlayer.getConfig().mIsEnableLog ? IjkMediaPlayer.IJK_LOG_INFO :
@@ -228,6 +231,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
     @Override
     public void setDataSource(String path, Map<String, String> headers) {
         if (mMediaPlayer == null) return;
+        mSubtitleDisabled = false;
         if (mSourcePath != null && !mSourcePath.equals(path)) {
             MediaInfoHelper.cancelPreloadTrackNames(this);
             mTrackPreloadEnabled = false;
@@ -254,6 +258,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
     @Override
     public void setDataSource(AssetFileDescriptor fd) {
         mTrackPreloadEnabled = false;
+        mSubtitleDisabled = false;
         MediaInfoHelper.cancelPreloadTrackNames(this);
         mSourcePath = null;
         if (mMediaPlayer == null) return;
@@ -316,6 +321,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
     @Override
     public void reset() {
         mTrackPreloadEnabled = false;
+        mSubtitleDisabled = false;
         MediaInfoHelper.cancelPreloadTrackNames(this);
         if (mMediaPlayer == null) return;
         mMediaPlayer.reset();
@@ -481,7 +487,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void onTimedText(IMediaPlayer iMediaPlayer, IjkTimedText ijkTimedText) {
-        if (!hasTimedTextListeners()) return;
+        if (iMediaPlayer != mMediaPlayer || mSubtitleDisabled || !hasTimedTextListeners()) return;
         dispatchTimedText(new TimedText(ijkTimedText == null ? "" : ijkTimedText.getText()));
     }
 
@@ -504,6 +510,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         if (trackInfo == null) return null;
         TrackInfo data = new TrackInfo();
         int subtitleSelected = mMediaPlayer.getSelectedTrack(ITrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT);
+        boolean subtitlesDisabled = mSubtitleDisabled;
         int audioSelected = mMediaPlayer.getSelectedTrack(ITrackInfo.MEDIA_TRACK_TYPE_AUDIO);
 
         // 通过 nextlib-mediainfo 获取详细轨道信息
@@ -535,7 +542,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
             if (info.getTrackType() == ITrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT) {
                 TrackInfoBean t = new TrackInfoBean();
                 t.trackId = index;
-                t.selected = index == subtitleSelected;
+                t.selected = !subtitlesDisabled && index == subtitleSelected;
                 // 优先使用 FFmpeg 获取的详细名称
                 if (trackNames != null) {
                     t.name = trackNames.getSubtitleName(subtitleIndex);
@@ -555,7 +562,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
             disableBean.name = "Disable";
             disableBean.trackId = -1;
             disableBean.trackGroupId = -1;
-            disableBean.selected = false;
+            disableBean.selected = subtitlesDisabled || subtitleSelected < 0;
             data.addSubtitle(0, disableBean);
         }
         return data;
@@ -582,11 +589,15 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
                 int subtitleSelected = mMediaPlayer.getSelectedTrack(ITrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT);
                 if (subtitleSelected >= 0) {
                     mMediaPlayer.deselectTrack(subtitleSelected);
-                    TimedText timedText = new TimedText("");
-                    dispatchTimedText(timedText);
                 }
+                mSubtitleDisabled = true;
+                dispatchTimedText(new TimedText(""));
             } else {
+                IjkTrackInfo[] tracks = mMediaPlayer.getTrackInfo();
+                boolean subtitle = tracks != null && trackBean.trackId >= 0 && trackBean.trackId < tracks.length
+                        && tracks[trackBean.trackId].getTrackType() == ITrackInfo.MEDIA_TRACK_TYPE_TIMEDTEXT;
                 mMediaPlayer.selectTrack(trackBean.trackId);
+                if (subtitle) mSubtitleDisabled = false;
             }
             new Handler().postDelayed(() -> {
                 seekTo(progress);

@@ -1092,6 +1092,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     public void onCues(@NonNull CueGroup cueGroup) {
         Player.Listener.super.onCues(cueGroup);
         if (!hasTimedTextListeners()) return;
+        // 禁用后可能仍有排队中的旧字幕回调，不能重新显示字幕。
+        if (mTrackSelector != null && mTrackSelector.getParameters().disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)) return;
         List<Cue> cues = cueGroup.cues;
         String subtitle = "";
         if (!cues.isEmpty()) {
@@ -1211,6 +1213,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         if (trackInfo == null) {
             return data;
         }
+        boolean subtitlesDisabled = mTrackSelector.getParameters().disabledTrackTypes.contains(C.TRACK_TYPE_TEXT);
 
         // 获取当前选中的轨道ID
         String currentAudioId = "";
@@ -1264,7 +1267,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                     } else if (MimeTypes.isText(format.sampleMimeType)) {
                         TrackInfoBean t = new TrackInfoBean();
                         t.trackId = formatIndex;
-                        t.selected = !TextUtils.isEmpty(currentSubtitleId) && currentSubtitleId.equals(format.id);
+                        t.selected = !subtitlesDisabled && !TextUtils.isEmpty(currentSubtitleId)
+                                && currentSubtitleId.equals(format.id);
                         t.trackGroupId = groupIndex;
                         t.renderId = groupArrayIndex;
                         // 使用 FFmpeg 获取的详细名称
@@ -1291,7 +1295,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             disableBean.trackId = -1;
             disableBean.trackGroupId = -1;
             disableBean.renderId = firstSubtitle.renderId;
-            disableBean.selected = false;
+            disableBean.selected = subtitlesDisabled;
             data.addSubtitle(0, disableBean);
         }
         return data;
