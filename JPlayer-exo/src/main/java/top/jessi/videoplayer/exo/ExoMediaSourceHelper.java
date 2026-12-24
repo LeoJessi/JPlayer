@@ -5,6 +5,7 @@ import android.net.Uri;
 import android.text.TextUtils;
 
 import androidx.annotation.OptIn;
+import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
@@ -14,6 +15,7 @@ import androidx.media3.common.util.Util;
 import androidx.media3.database.StandaloneDatabaseProvider;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.TransferListener;
 import androidx.media3.datasource.cache.Cache;
 import androidx.media3.datasource.cache.CacheDataSource;
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
@@ -35,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegMediaSourceFactory;
 import top.jessi.videoplayer.player.JPlayer;
 
 import okhttp3.ConnectionPool;
@@ -106,6 +109,11 @@ public final class ExoMediaSourceHelper {
     }
 
     public MediaSource getMediaSource(String uri, Map<String, String> headers, boolean isCache, int errorCode) {
+        return getMediaSource(uri, headers, isCache, errorCode, null);
+    }
+
+    MediaSource getMediaSource(String uri, Map<String, String> headers, boolean isCache, int errorCode,
+                               @Nullable TransferListener transferListener) {
         Uri contentUri = Uri.parse(uri);
         Map<String, String> requestHeaders = JPlayer.resolveHeaders(headers, "exo");
 
@@ -115,16 +123,16 @@ public final class ExoMediaSourceHelper {
                     .setUri(contentUri)
                     .setMimeType(MimeTypes.APPLICATION_RTSP)
                     .build();
-            return new DefaultMediaSourceFactory(getDataSourceFactory(requestHeaders))
+            return new DefaultMediaSourceFactory(getDataSourceFactory(requestHeaders, transferListener))
                     .createMediaSource(mediaItem);
         }
 
         int contentType = inferContentType(uri);
         DataSource.Factory upstreamFactory;
         if (isCache) {
-            upstreamFactory = getCacheDataSourceFactory(requestHeaders);
+            upstreamFactory = getCacheDataSourceFactory(requestHeaders, transferListener);
         } else {
-            upstreamFactory = getDataSourceFactory(requestHeaders);
+            upstreamFactory = getDataSourceFactory(requestHeaders, transferListener);
         }
 
         // 构建 MediaItem，根据内容类型设置正确的 mimeType
@@ -145,6 +153,17 @@ public final class ExoMediaSourceHelper {
             return new ProgressiveMediaSource.Factory(upstreamFactory, getCompatibleExtractorsFactory())
                     .createMediaSource(mediaItem);
         }
+    }
+
+    /** 用于未检测到 DRM 的渐进式媒体回退，继续使用原有数据源和请求头。 */
+    MediaSource getFfmpegMediaSource(String uri, Map<String, String> headers,
+                                     @Nullable TransferListener transferListener) {
+        Map<String, String> requestHeaders = JPlayer.resolveHeaders(headers, "exo");
+        MediaItem mediaItem = new MediaItem.Builder()
+                .setUri(Uri.parse(uri.trim().replace("\\", "")))
+                .build();
+        return new FfmpegMediaSourceFactory(getDataSourceFactory(requestHeaders, transferListener))
+                .createMediaSource(mediaItem);
     }
 
     private MediaItem buildMediaItem(String uri, int contentType, int errorCode) {
@@ -216,13 +235,14 @@ public final class ExoMediaSourceHelper {
         }
     }
 
-    private DataSource.Factory getCacheDataSourceFactory(Map<String, String> headers) {
+    private DataSource.Factory getCacheDataSourceFactory(Map<String, String> headers,
+                                                         @Nullable TransferListener transferListener) {
         if (mCache == null) {
             mCache = newCache();
         }
         return new CacheDataSource.Factory()
                 .setCache(mCache)
-                .setUpstreamDataSourceFactory(getDataSourceFactory(headers))
+                .setUpstreamDataSourceFactory(getDataSourceFactory(headers, transferListener))
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
     }
 
@@ -233,8 +253,10 @@ public final class ExoMediaSourceHelper {
                 new StandaloneDatabaseProvider(mAppContext));
     }
 
-    private DataSource.Factory getDataSourceFactory(Map<String, String> headers) {
-        return new DefaultDataSource.Factory(mAppContext, getHttpDataSourceFactory(headers));
+    private DataSource.Factory getDataSourceFactory(Map<String, String> headers,
+                                                    @Nullable TransferListener transferListener) {
+        return new DefaultDataSource.Factory(mAppContext, getHttpDataSourceFactory(headers))
+                .setTransferListener(transferListener);
     }
 
     private synchronized DataSource.Factory getHttpDataSourceFactory(Map<String, String> headers) {
