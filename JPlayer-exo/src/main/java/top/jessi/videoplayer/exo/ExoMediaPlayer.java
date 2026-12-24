@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Log;
 import android.view.Surface;
@@ -109,6 +110,11 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     private boolean mPreparedReported;
     private boolean mRenderingReported;
     private boolean mFirstFrameRendered;
+    private long mInitialPositionMs = C.TIME_UNSET;
+    private boolean mInitialPositionHandled;
+    private long mScheduledPrepareTimeoutMs;
+    private long mFfmpegPrepareStartedAtMs = C.TIME_UNSET;
+    private long mFfmpegReadyAtMs = C.TIME_UNSET;
     private Format mSelectedAudioFormat;
     private Format mSelectedSubtitleFormat;
     private boolean mAudioSelectionUsesFfmpeg;
@@ -198,6 +204,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             mIsPreparing = false;
             resetReportedState();
             mNetworkRetryCount = 0;
+            mInitialPositionMs = C.TIME_UNSET;
+            mInitialPositionHandled = false;
             errorCode = -1;
             MediaInfoHelper.cancelPreloadTrackNames(this);
             mTrackPreloadEnabled = false;
@@ -251,6 +259,10 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         cancelPlaybackWatchdogs();
         mIsPreparing = false;
         resetReportedState();
+        mInitialPositionMs = C.TIME_UNSET;
+        mInitialPositionHandled = false;
+        mFfmpegPrepareStartedAtMs = C.TIME_UNSET;
+        mFfmpegReadyAtMs = C.TIME_UNSET;
         mRestoreAudioSelection = false;
         mRestoreSubtitleSelection = false;
         mNetworkRetryCount = 0;
@@ -264,6 +276,19 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     @Override
     public void prepareAsync() {
         prepareSource(false, C.TIME_UNSET);
+    }
+
+    @Override
+    public void setInitialPositionForPrepare(long positionMs) {
+        mInitialPositionMs = positionMs > 0 ? positionMs : C.TIME_UNSET;
+        mInitialPositionHandled = false;
+    }
+
+    @Override
+    public boolean isInitialPositionHandled() {
+        // 新解析器也必须确认支持定位，否则上层沿用准备完成后的原有处理。
+        return mInitialPositionHandled && mMediaPlayer != null
+                && mMediaPlayer.isCurrentMediaItemSeekable();
     }
 
     private void prepareSource(boolean recovery, long positionMs) {
@@ -286,8 +311,20 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         mIsPreparing = true;
         mFirstFrameRendered = false;
         startExoPrepareTimeout();
-        player.setMediaSource(mMediaSource);
-        if (recovery && positionMs > 0) player.seekTo(positionMs);
+        if (recovery && positionMs != C.TIME_UNSET) {
+            player.setMediaSource(mMediaSource, Math.max(0L, positionMs));
+        } else {
+            player.setMediaSource(mMediaSource);
+        }
+        if (mExtractorMode != EXTRACTOR_DEFAULT) {
+            mFfmpegPrepareStartedAtMs = SystemClock.elapsedRealtime();
+            mFfmpegReadyAtMs = C.TIME_UNSET;
+            Log.i(TAG, "FFmpeg prepare: initialPositionMs="
+                    + (recovery && positionMs != C.TIME_UNSET ? positionMs : "default")
+                    + ", requestedPositionMs="
+                    + (mInitialPositionMs == C.TIME_UNSET ? "none" : mInitialPositionMs)
+                    + ", initialPositionHandled=" + mInitialPositionHandled);
+        }
         player.prepare();
         mTrackPreloadEnabled = true;
 
@@ -329,6 +366,10 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         lastSpeedBytes = 0;
         // 重置网络错误重试计数器
         mNetworkRetryCount = 0;
+        mInitialPositionMs = C.TIME_UNSET;
+        mInitialPositionHandled = false;
+        mFfmpegPrepareStartedAtMs = C.TIME_UNSET;
+        mFfmpegReadyAtMs = C.TIME_UNSET;
         // 切换播放源时重置 FFmpeg 回退标志，下次播放重新尝试硬解
         mTriedFfmpegFallback = false;
         mExtractorMode = EXTRACTOR_DEFAULT;
@@ -397,6 +438,10 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         lastSpeedBytes = 0;
         mSpeedPlaybackParameters = null;
         mNetworkRetryCount = 0;
+        mInitialPositionMs = C.TIME_UNSET;
+        mInitialPositionHandled = false;
+        mFfmpegPrepareStartedAtMs = C.TIME_UNSET;
+        mFfmpegReadyAtMs = C.TIME_UNSET;
         mExtractorMode = EXTRACTOR_DEFAULT;
         mTriedFfmpegFallback = false;
         if (mRenderersFactory != null) {
@@ -529,6 +574,15 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             if (playbackState == Player.STATE_READY) {
                 cancelExoPrepareTimeout();
                 mIsPreparing = false;
+                if (mExtractorMode != EXTRACTOR_DEFAULT) {
+                    mFfmpegReadyAtMs = SystemClock.elapsedRealtime();
+                    Log.i(TAG, "FFmpeg ready: prepareElapsedMs="
+                            + (mFfmpegPrepareStartedAtMs == C.TIME_UNSET ? -1
+                            : mFfmpegReadyAtMs - mFfmpegPrepareStartedAtMs)
+                            + ", positionMs=" + player.getCurrentPosition()
+                            + ", seekable=" + player.isCurrentMediaItemSeekable()
+                            + ", initialPositionHandled=" + isInitialPositionHandled());
+                }
                 boolean firstPreparation = !mPreparedReported;
                 mPreparedReported = true;
                 if (mPlayerEventListener != null) {
@@ -611,6 +665,14 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     @Override
     public void onRenderedFirstFrame() {
         mFirstFrameRendered = true;
+        if (mMediaPlayer != null && mExtractorMode != EXTRACTOR_DEFAULT) {
+            long now = SystemClock.elapsedRealtime();
+            Log.i(TAG, "FFmpeg first frame: sinceReadyMs="
+                    + (mFfmpegReadyAtMs == C.TIME_UNSET ? -1 : now - mFfmpegReadyAtMs)
+                    + ", sincePrepareMs=" + (mFfmpegPrepareStartedAtMs == C.TIME_UNSET ? -1
+                    : now - mFfmpegPrepareStartedAtMs)
+                    + ", positionMs=" + mMediaPlayer.getCurrentPosition());
+        }
         cancelFirstFrameWatchdog();
         maybeReportRenderingStart();
         updatePlaybackWatchdogs();
@@ -680,7 +742,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         long delay = BASE_RETRY_DELAY_MS * (1L << Math.min(mNetworkRetryCount - 1, 5));
         Log.i(TAG, "Error detected, retry #" + mNetworkRetryCount + " after " + delay + "ms");
         final long retryPosition = mPreparedReported && !mMediaPlayer.isCurrentMediaItemLive()
-                ? mMediaPlayer.getCurrentPosition() : C.TIME_UNSET;
+                ? mMediaPlayer.getCurrentPosition()
+                : !mPreparedReported && mInitialPositionHandled ? mInitialPositionMs : C.TIME_UNSET;
         // 使用 Handler 延迟重试，避免立即重试
         cancelPendingRetry();
         mPendingRetry = () -> {
@@ -717,7 +780,11 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         if (mPrepareWatchdogScheduled || mPlaybackHandler == null || mMediaPlayer == null
                 || !mIsPreparing || !mMediaPlayer.getPlayWhenReady() || !isPrepareTimeoutEnabled()) return;
         mPrepareWatchdogScheduled = true;
-        mPlaybackHandler.postDelayed(mPrepareWatchdog, getPrepareTimeoutMs());
+        // 回退时如果准备阶段还需定位，给予与播放中缓冲相同的观察时间。
+        mScheduledPrepareTimeoutMs = mExtractorMode != EXTRACTOR_DEFAULT
+                && !mPreparedReported && mInitialPositionHandled
+                ? getBufferingTimeoutMs() : getPrepareTimeoutMs();
+        mPlaybackHandler.postDelayed(mPrepareWatchdog, mScheduledPrepareTimeoutMs);
     }
 
     private void cancelExoPrepareTimeout() {
@@ -886,16 +953,17 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     protected void onPrepareTimeout() {
         mPrepareWatchdogScheduled = false;
         if (!mIsPreparing || mIsReleased || mMediaPlayer == null || !mMediaPlayer.getPlayWhenReady()) return;
+        long timeoutMs = mScheduledPrepareTimeoutMs;
         cancelExoPrepareTimeout();
         cancelPendingRetry();
         cancelPlaybackWatchdogs();
-        Log.w(TAG, "prepareAsync timeout after " + getPrepareTimeoutMs() + "ms");
+        Log.w(TAG, "prepareAsync timeout after " + timeoutMs + "ms");
         if (tryFfmpegExtractorFallback()) return;
         mTrackPreloadEnabled = false;
         MediaInfoHelper.cancelPreloadTrackNames(this);
         mIsPreparing = false;
         mMediaPlayer.stop();
-        notifyError(new Exception("prepareAsync timeout after " + getPrepareTimeoutMs() + "ms"));
+        notifyError(new Exception("prepareAsync timeout after " + timeoutMs + "ms"));
     }
 
     /** 普通媒体准备超时时，依次尝试 FFmpeg 容器解析和软解。 */
@@ -994,6 +1062,15 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     }
 
     private void startFfmpegExtractorFallback(int mode) {
+        boolean useInitialPosition = !mPreparedReported && mInitialPositionMs != C.TIME_UNSET
+                && (mInitialPositionHandled || mMediaPlayer.isCurrentMediaItemSeekable());
+        if (useInitialPosition && !mInitialPositionHandled) {
+            long durationMs = mMediaPlayer.getDuration();
+            if (durationMs > 0 && mInitialPositionMs >= durationMs) {
+                mInitialPositionMs = Math.max(0L, durationMs - 2000L);
+            }
+            mInitialPositionHandled = true;
+        }
         mExtractorMode = mode;
         mNetworkRetryCount = 0;
         mTriedFfmpegFallback = mode == EXTRACTOR_FFMPEG_SOFTWARE;
@@ -1003,6 +1080,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         Log.w(TAG, "Retrying with FFmpeg extractor; decoder="
                 + (mode == EXTRACTOR_FFMPEG_SOFTWARE ? "software preferred" : "hardware preferred"));
         long position = rebuildPlayer(rendererMode, false);
+        if (useInitialPosition) position = mInitialPositionMs;
         mMediaSource = mMediaSourceHelper.getFfmpegMediaSource(mSourcePath, headers, mTransferListener);
         prepareSource(true, position);
     }

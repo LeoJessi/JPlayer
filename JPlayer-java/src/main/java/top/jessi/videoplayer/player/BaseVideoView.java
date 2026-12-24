@@ -456,6 +456,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
             setOptions();
         }
         if (prepareDataSource()) {
+            mMediaPlayer.setInitialPositionForPrepare(mCurrentPosition);
             mMediaPlayer.prepareAsync();
             setPlayState(STATE_PREPARING);
             setPlayerState(isFullScreen() ? PLAYER_FULL_SCREEN : isTinyScreen() ? PLAYER_TINY_SCREEN : PLAYER_NORMAL);
@@ -496,6 +497,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
             if (mProgressManager != null) {
                 mCurrentPosition = mProgressManager.getSavedProgress(mProgressKey == null ? mUrl : mProgressKey);
             }
+            mMediaPlayer.setInitialPositionForPrepare(mCurrentPosition);
             mMediaPlayer.prepareAsync();
             setPlayState(STATE_PREPARING);
             setPlayerState(isFullScreen() ? PLAYER_FULL_SCREEN : isTinyScreen() ? PLAYER_TINY_SCREEN : PLAYER_NORMAL);
@@ -739,11 +741,12 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     @Override
     public void onPrepared() {
+        boolean initialPositionHandled = mMediaPlayer != null && mMediaPlayer.isInitialPositionHandled();
         setPlayState(STATE_PREPARED);
         if (!isMute() && mAudioFocusHelper != null) {
             mAudioFocusHelper.requestFocus();
         }
-        if (mCurrentPosition > 0) {
+        if (!initialPositionHandled && mCurrentPosition > 0) {
             seekTo(mCurrentPosition);
         }
     }

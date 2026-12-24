@@ -289,6 +289,19 @@ public abstract class AbstractPlayer {
     public abstract void prepareAsync();
 
     /**
+     * 告知内核本次准备希望恢复的位置。默认仍由上层在准备完成后定位。
+     */
+    public void setInitialPositionForPrepare(long positionMs) {
+    }
+
+    /**
+     * 返回本次准备是否已由内核处理初始位置。
+     */
+    public boolean isInitialPositionHandled() {
+        return false;
+    }
+
+    /**
      * 重置播放器
      */
     public abstract void reset();
