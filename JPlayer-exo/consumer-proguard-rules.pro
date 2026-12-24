@@ -1,11 +1,11 @@
 # JPlayer-exo ExoPlayer模块混淆规则
 # 作为consumer配置，使用方会自动合并这些规则
 
-# 保留所有公共API类
--keep class top.jessi.videoplayer.exo.** { *; }
+# 保留根包中的公共 API；内部兼容解析器交由 R8 按引用分析。
+-keep class top.jessi.videoplayer.exo.* { *; }
 
 # 保留接口
--keep interface top.jessi.videoplayer.exo.** { *; }
+-keep interface top.jessi.videoplayer.exo.* { *; }
 
 # Media3 / ExoPlayer 相关
 -keep class androidx.media3.** { *; }

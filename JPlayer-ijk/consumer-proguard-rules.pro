@@ -17,8 +17,8 @@
 }
 
 # 保留native invoke回调方法
--keepclassmembers class * {
-    public void onNativeInvoke(int, android.os.Bundle);
+-keepclassmembers class top.jessi.videoplayer.ijk.IjkPlayer {
+    public boolean onNativeInvoke(int, android.os.Bundle);
 }
 
 # 保留注解

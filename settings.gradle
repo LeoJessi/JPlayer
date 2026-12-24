@@ -6,3 +6,18 @@ include ':JPlayer-vlc'
 include ':JPlayer-ui'
 include ':JPlayer-cache'
 include ':JPlayer-extend'
+
+
+
+
+// 本地联调 JPlayer；发布后可移除此替换并使用相应的远程版本。
+//includeBuild('D:/Android/AndroidProjects/jessi/JPlayer') {
+//    dependencySubstitution {
+//        substitute module('com.github.LeoJessi.JPlayer:JPlayer-java') using project(':JPlayer-java')
+//        substitute module('com.github.LeoJessi.JPlayer:JPlayer-exo') using project(':JPlayer-exo')
+//        substitute module('com.github.LeoJessi.JPlayer:JPlayer-ijk') using project(':JPlayer-ijk')
+//        substitute module('com.github.LeoJessi.JPlayer:JPlayer-ui') using project(':JPlayer-ui')
+//        substitute module('com.github.LeoJessi.JPlayer:JPlayer-vlc') using project(':JPlayer-vlc')
+//        substitute module('com.github.LeoJessi.JPlayer:JPlayer-cache') using project(':JPlayer-cache')
+//    }
+//}

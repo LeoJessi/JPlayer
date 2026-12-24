@@ -22,13 +22,16 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import androidx.media3.extractor.DefaultExtractorsFactory;
+import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.ExtractorsFactory;
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
 import androidx.media3.extractor.ts.TsExtractor;
 
 import java.io.File;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -139,7 +142,7 @@ public final class ExoMediaSourceHelper {
                     .createMediaSource(mediaItem);
         } else {
             // 普通渐进式
-            return new ProgressiveMediaSource.Factory(upstreamFactory)
+            return new ProgressiveMediaSource.Factory(upstreamFactory, getCompatibleExtractorsFactory())
                     .createMediaSource(mediaItem);
         }
     }
@@ -163,6 +166,43 @@ public final class ExoMediaSourceHelper {
         return new DefaultExtractorsFactory()
                 .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
                 .setTsExtractorTimestampSearchBytes(TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 3);
+    }
+
+    private ExtractorsFactory getCompatibleExtractorsFactory() {
+        DefaultExtractorsFactory delegate = new DefaultExtractorsFactory();
+        return new ExtractorsFactory() {
+            @Override
+            public Extractor[] createExtractors() {
+                return replaceMp4Extractor(delegate.createExtractors());
+            }
+
+            @Override
+            public Extractor[] createExtractors(Uri uri, Map<String, List<String>> responseHeaders) {
+                return replaceMp4Extractor(delegate.createExtractors(uri, responseHeaders));
+            }
+        };
+    }
+
+    private static Extractor[] replaceMp4Extractor(Extractor[] extractors) {
+        for (int i = 0; i < extractors.length; i++) {
+            if (extractors[i] instanceof androidx.media3.extractor.mp4.FragmentedMp4Extractor) {
+                // Match the Media3 1.11.2 DefaultExtractorsFactory defaults, including MFRA seek.
+                extractors[i] = new top.jessi.videoplayer.exo.compat.mp4.FragmentedMp4Extractor(
+                        new DefaultSubtitleParserFactory(),
+                        top.jessi.videoplayer.exo.compat.mp4.FragmentedMp4Extractor
+                                .FLAG_READ_MFRA_FOR_SEEK_MAP
+                                | top.jessi.videoplayer.exo.compat.mp4.FragmentedMp4Extractor
+                                .codecsToParseWithinGopSampleDependenciesAsFlags(
+                                        C.VIDEO_CODEC_FLAG_H264 | C.VIDEO_CODEC_FLAG_H265));
+            } else if (extractors[i] instanceof androidx.media3.extractor.mp4.Mp4Extractor) {
+                extractors[i] = new top.jessi.videoplayer.exo.compat.mp4.Mp4Extractor(
+                        new DefaultSubtitleParserFactory(),
+                        top.jessi.videoplayer.exo.compat.mp4.Mp4Extractor
+                                .codecsToParseWithinGopSampleDependenciesAsFlags(
+                                        C.VIDEO_CODEC_FLAG_H264 | C.VIDEO_CODEC_FLAG_H265));
+            }
+        }
+        return extractors;
     }
 
     private int inferContentType(String fileName) {
