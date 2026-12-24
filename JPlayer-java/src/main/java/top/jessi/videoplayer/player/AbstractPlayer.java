@@ -272,6 +272,13 @@ public abstract class AbstractPlayer {
     public abstract void pause();
 
     /**
+     * 播放器暂时停止输出但仍有自动恢复任务时，允许上层记录暂停意图。
+     */
+    public boolean canPauseDuringRecovery() {
+        return false;
+    }
+
+    /**
      * 停止
      */
     public abstract void stop();

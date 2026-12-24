@@ -22,6 +22,7 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
 import androidx.media3.common.TrackGroup;
+import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.text.Cue;
@@ -108,6 +109,12 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     private boolean mPreparedReported;
     private boolean mRenderingReported;
     private boolean mFirstFrameRendered;
+    private Format mSelectedAudioFormat;
+    private Format mSelectedSubtitleFormat;
+    private boolean mAudioSelectionUsesFfmpeg;
+    private boolean mSubtitleSelectionUsesFfmpeg;
+    private boolean mRestoreAudioSelection;
+    private boolean mRestoreSubtitleSelection;
     private long mLastBufferPosition;
     private long mLastPlaybackPosition;
     private long mLastTransferredBytes;
@@ -194,6 +201,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             errorCode = -1;
             MediaInfoHelper.cancelPreloadTrackNames(this);
             mTrackPreloadEnabled = false;
+            clearRememberedTrackSelections();
             if (mExtractorMode != EXTRACTOR_DEFAULT || mTriedFfmpegFallback) {
                 if (mTriedFfmpegFallback && mMediaPlayer != null) {
                     rebuildPlayer(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON, true);
@@ -232,12 +240,19 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     }
 
     @Override
+    public boolean canPauseDuringRecovery() {
+        return mPendingRetry != null && mMediaPlayer != null && mMediaPlayer.getPlayWhenReady();
+    }
+
+    @Override
     public void stop() {
         cancelExoPrepareTimeout();
         cancelPendingRetry();
         cancelPlaybackWatchdogs();
         mIsPreparing = false;
         resetReportedState();
+        mRestoreAudioSelection = false;
+        mRestoreSubtitleSelection = false;
         mNetworkRetryCount = 0;
         mTrackPreloadEnabled = false;
         MediaInfoHelper.cancelPreloadTrackNames(this);
@@ -255,12 +270,15 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         if (mMediaPlayer == null)
             return;
         if (mMediaSource == null) return;
+        cancelExoPrepareTimeout();
         cancelPendingRetry();
         cancelPlaybackWatchdogs();
         if (!recovery) {
             resetReportedState();
             mNetworkRetryCount = 0;
         }
+        mRestoreAudioSelection = mSelectedAudioFormat != null;
+        mRestoreSubtitleSelection = mSelectedSubtitleFormat != null;
         if (mSpeedPlaybackParameters != null) {
             mMediaPlayer.setPlaybackParameters(mSpeedPlaybackParameters);
         }
@@ -277,7 +295,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         if (mSourcePath != null && !mSourcePath.isEmpty()) {
             MediaInfoHelper.preloadTrackNames(mAppContext, mSourcePath, this);
         }
-        if (recovery && mMediaPlayer == player && mPreparedReported && mPlayerEventListener != null
+        if (recovery && mMediaPlayer == player && mRenderingReported && mPlayerEventListener != null
                 && mIsPreparing && player.getPlayWhenReady()) {
             mPlayerEventListener.onInfo(MEDIA_INFO_BUFFERING_START, 0);
         }
@@ -289,6 +307,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         cancelPendingRetry();
         cancelPlaybackWatchdogs();
         resetReportedState();
+        mRestoreAudioSelection = false;
+        mRestoreSubtitleSelection = false;
         mTrackPreloadEnabled = false;
         MediaInfoHelper.cancelPreloadTrackNames(this);
         boolean rebuildRenderers = mExtractorMode == EXTRACTOR_FFMPEG_SOFTWARE
@@ -358,6 +378,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         // 取消当前播放器提交的媒体信息预加载；共享 URI 若仍被其他播放器使用则继续保留。
         MediaInfoHelper.cancelPreloadTrackNames(this);
         mIsReleased = true; // 标记已释放，阻止延迟重试
+        clearRememberedTrackSelections();
         if (mMediaPlayer != null) {
             mMediaPlayer.removeListener(this);
             mMediaPlayer.setVideoSurface(null);
@@ -495,6 +516,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     public void onTracksChanged(Tracks tracks) {
         if (trackNameProvider == null)
             trackNameProvider = new ExoTrackNameProvider(mAppContext.getResources());
+        restoreTrackSelections(tracks);
         maybeReportRenderingStart();
         updatePlaybackWatchdogs();
     }
@@ -511,7 +533,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                 mPreparedReported = true;
                 if (mPlayerEventListener != null) {
                     if (firstPreparation) mPlayerEventListener.onPrepared();
-                    else if (player.getPlayWhenReady()) {
+                    else if (mRenderingReported && player.getPlayWhenReady()) {
                         mPlayerEventListener.onInfo(MEDIA_INFO_BUFFERING_END, getBufferedPercentage());
                     }
                 }
@@ -529,12 +551,12 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         if (mPlayerEventListener != null) {
             switch (playbackState) {
                 case Player.STATE_BUFFERING:
-                    if (player.getPlayWhenReady()) {
+                    if (mRenderingReported && player.getPlayWhenReady()) {
                         mPlayerEventListener.onInfo(MEDIA_INFO_BUFFERING_START, getBufferedPercentage());
                     }
                     break;
                 case Player.STATE_READY:
-                    if (player.getPlayWhenReady()) {
+                    if (mRenderingReported && player.getPlayWhenReady()) {
                         mPlayerEventListener.onInfo(MEDIA_INFO_BUFFERING_END, getBufferedPercentage());
                     }
                     break;
@@ -632,8 +654,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             reportTerminalError(error);
             return;
         }
-        // 非解码器错误，统一使用带退避的重试机制
-        if (mSourcePath != null) {
+        // 鉴权失败交由上层处理，其余非解码器错误使用退避重试。
+        if (mSourcePath != null && !isHttpAuthenticationError(error)) {
             retryWithBackoff(error);
         } else {
             reportTerminalError(error);
@@ -669,6 +691,19 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             prepareSource(true, retryPosition);
         };
         mPlaybackHandler.postDelayed(mPendingRetry, delay);
+        if (mRenderingReported && mPlayerEventListener != null && mMediaPlayer.getPlayWhenReady()) {
+            mPlayerEventListener.onInfo(MEDIA_INFO_BUFFERING_START, getBufferedPercentage());
+        }
+    }
+
+    private static boolean isHttpAuthenticationError(PlaybackException error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof HttpDataSource.InvalidResponseCodeException) {
+                int code = ((HttpDataSource.InvalidResponseCodeException) cause).responseCode;
+                return code == 401 || code == 403;
+            }
+        }
+        return false;
     }
 
     private void cancelPendingRetry() {
@@ -1072,6 +1107,96 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     // ==================== Track Info ====================
 
+    private void clearRememberedTrackSelections() {
+        boolean clearAudio = mSelectedAudioFormat != null;
+        boolean clearSubtitle = mSelectedSubtitleFormat != null;
+        mSelectedAudioFormat = null;
+        mSelectedSubtitleFormat = null;
+        mRestoreAudioSelection = false;
+        mRestoreSubtitleSelection = false;
+        if (mTrackSelector != null && (clearAudio || clearSubtitle)) {
+            DefaultTrackSelector.Parameters.Builder builder = mTrackSelector.buildUponParameters();
+            if (clearAudio) builder.clearOverridesOfType(C.TRACK_TYPE_AUDIO);
+            if (clearSubtitle) builder.clearOverridesOfType(C.TRACK_TYPE_TEXT);
+            mTrackSelector.setParameters(builder);
+        }
+    }
+
+    private void restoreTrackSelections(Tracks tracks) {
+        if (mTrackSelector == null || (!mRestoreAudioSelection && !mRestoreSubtitleSelection)) return;
+        DefaultTrackSelector.Parameters.Builder builder = mTrackSelector.buildUponParameters();
+        boolean changed = false;
+        if (mRestoreAudioSelection && tracks.containsType(C.TRACK_TYPE_AUDIO)) {
+            mRestoreAudioSelection = false;
+            restoreTrackSelection(builder, tracks, C.TRACK_TYPE_AUDIO, mSelectedAudioFormat,
+                    mAudioSelectionUsesFfmpeg == (mExtractorMode != EXTRACTOR_DEFAULT));
+            changed = true;
+        }
+        if (mRestoreSubtitleSelection && tracks.containsType(C.TRACK_TYPE_TEXT)) {
+            mRestoreSubtitleSelection = false;
+            restoreTrackSelection(builder, tracks, C.TRACK_TYPE_TEXT, mSelectedSubtitleFormat,
+                    mSubtitleSelectionUsesFfmpeg == (mExtractorMode != EXTRACTOR_DEFAULT));
+            changed = true;
+        }
+        if (changed) mTrackSelector.setParameters(builder);
+    }
+
+    private void restoreTrackSelection(DefaultTrackSelector.Parameters.Builder builder, Tracks tracks,
+                                       int type, Format previous, boolean sameExtractor) {
+        TrackGroup bestGroup = null;
+        Format bestFormat = null;
+        int bestIndex = -1;
+        int bestScore = 0;
+        boolean ambiguous = false;
+        for (Tracks.Group group : tracks.getGroups()) {
+            if (group.getType() != type) continue;
+            for (int i = 0; i < group.length; i++) {
+                if (!group.isTrackSupported(i, true)) continue;
+                Format candidate = group.getTrackFormat(i);
+                int score = trackMatchScore(previous, candidate, sameExtractor);
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestGroup = group.getMediaTrackGroup();
+                    bestFormat = candidate;
+                    bestIndex = i;
+                    ambiguous = false;
+                } else if (score > 0 && score == bestScore) {
+                    ambiguous = true;
+                }
+            }
+        }
+        builder.clearOverridesOfType(type);
+        if (bestGroup != null && !ambiguous) {
+            builder.setTrackTypeDisabled(type, false);
+            builder.setOverrideForType(new TrackSelectionOverride(bestGroup, bestIndex));
+            if (type == C.TRACK_TYPE_AUDIO) {
+                mSelectedAudioFormat = bestFormat;
+                mAudioSelectionUsesFfmpeg = mExtractorMode != EXTRACTOR_DEFAULT;
+            } else {
+                mSelectedSubtitleFormat = bestFormat;
+                mSubtitleSelectionUsesFfmpeg = mExtractorMode != EXTRACTOR_DEFAULT;
+            }
+        } else {
+            Log.w(TAG, "Cannot uniquely restore track selection for type=" + type);
+        }
+    }
+
+    private static int trackMatchScore(Format previous, Format candidate, boolean sameExtractor) {
+        if (previous == null) return 0;
+        if (!TextUtils.isEmpty(previous.language) && !TextUtils.isEmpty(candidate.language)
+                && !previous.language.equalsIgnoreCase(candidate.language)) return 0;
+        if (!TextUtils.isEmpty(previous.label) && !TextUtils.isEmpty(candidate.label)
+                && !previous.label.equalsIgnoreCase(candidate.label)) return 0;
+        int score = 0;
+        // 不同解析器生成的轨道 ID 未必可比较，跨解析器仅按语言或标签匹配。
+        if (sameExtractor && !TextUtils.isEmpty(previous.id) && previous.id.equals(candidate.id)) score += 100;
+        if (!TextUtils.isEmpty(previous.language) && previous.language.equalsIgnoreCase(candidate.language)) score += 40;
+        if (!TextUtils.isEmpty(previous.label) && previous.label.equalsIgnoreCase(candidate.label)) score += 50;
+        if (score > 0 && !TextUtils.isEmpty(previous.sampleMimeType)
+                && previous.sampleMimeType.equals(candidate.sampleMimeType)) score += 5;
+        return score;
+    }
+
     /**
      * 获取音轨和字幕轨道信息。
      * 使用 nextlib-mediainfo 通过 FFmpeg 获取详细的轨道名称。
@@ -1190,12 +1315,15 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
         try {
             if (trackBean == null || (trackBean.trackId == -1 && trackBean.trackGroupId == -1)) {
-                // 禁用字幕渲染器
+                // 按轨道类型禁用字幕，避免渲染器重排后禁用错误的索引。
                 for (int renderIndex = 0; renderIndex < trackInfo.getRendererCount(); renderIndex++) {
                     if (trackInfo.getRendererType(renderIndex) == C.TRACK_TYPE_TEXT) {
                         DefaultTrackSelector.Parameters.Builder parametersBuilder =
                                 mTrackSelector.getParameters().buildUpon();
-                        parametersBuilder.setRendererDisabled(renderIndex, true);
+                        parametersBuilder.clearOverridesOfType(C.TRACK_TYPE_TEXT);
+                        parametersBuilder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true);
+                        mSelectedSubtitleFormat = null;
+                        mRestoreSubtitleSelection = false;
                         mTrackSelector.setParameters(parametersBuilder);
                         TimedText timedText = new TimedText("");
                         dispatchTimedText(timedText);
@@ -1204,12 +1332,23 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                 }
                 return false;
             } else {
+                int type = trackInfo.getRendererType(trackBean.renderId);
+                if (type != C.TRACK_TYPE_AUDIO && type != C.TRACK_TYPE_TEXT) return false;
                 TrackGroupArray trackGroupArray = trackInfo.getTrackGroups(trackBean.renderId);
-                DefaultTrackSelector.SelectionOverride override = new DefaultTrackSelector.SelectionOverride(
-                        trackBean.trackGroupId, trackBean.trackId);
+                TrackGroup group = trackGroupArray.get(trackBean.trackGroupId);
+                Format selected = group.getFormat(trackBean.trackId);
                 DefaultTrackSelector.Parameters.Builder parametersBuilder = mTrackSelector.buildUponParameters();
-                parametersBuilder.setRendererDisabled(trackBean.renderId, false);
-                parametersBuilder.setSelectionOverride(trackBean.renderId, trackGroupArray, override);
+                parametersBuilder.setTrackTypeDisabled(type, false);
+                parametersBuilder.setOverrideForType(new TrackSelectionOverride(group, trackBean.trackId));
+                if (type == C.TRACK_TYPE_AUDIO) {
+                    mSelectedAudioFormat = selected;
+                    mAudioSelectionUsesFfmpeg = mExtractorMode != EXTRACTOR_DEFAULT;
+                    mRestoreAudioSelection = false;
+                } else {
+                    mSelectedSubtitleFormat = selected;
+                    mSubtitleSelectionUsesFfmpeg = mExtractorMode != EXTRACTOR_DEFAULT;
+                    mRestoreSubtitleSelection = false;
+                }
                 mTrackSelector.setParameters(parametersBuilder);
                 return true;
             }

@@ -508,7 +508,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
     @Override
     public void pause() {
         if (isInPlaybackState()
-                && mMediaPlayer.isPlaying()) {
+                && (mMediaPlayer.isPlaying() || mMediaPlayer.canPauseDuringRecovery())) {
             mMediaPlayer.pause();
             setPlayState(STATE_PAUSED);
             if (mAudioFocusHelper != null && !isMute()) {
@@ -543,7 +543,8 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      * 继续播放
      */
     public void resume() {
-        if (isInPlaybackState() && !mMediaPlayer.isPlaying()) {
+        if (isInPlaybackState() && !mMediaPlayer.isPlaying()
+                && !mMediaPlayer.canPauseDuringRecovery()) {
             mMediaPlayer.start();
             setPlayState(STATE_PLAYING);
             if (mAudioFocusHelper != null && !isMute()) {
@@ -701,7 +702,8 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     @Override
     public boolean isPlaying() {
-        return isInPlaybackState() && mMediaPlayer.isPlaying();
+        return isInPlaybackState()
+                && (mMediaPlayer.isPlaying() || mMediaPlayer.canPauseDuringRecovery());
     }
 
     /**
